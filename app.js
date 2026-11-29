@@ -428,6 +428,32 @@ function dropHint(cls, i, right) {
   if (!right && (i === firstLive || cls.starts.includes(i))) return '여기 앞에 새 학생으로';
   return x ? `${x.no}번 학생에 붙이기` : '여기에 넣기';
 }
+// 한 학생의 쪽 수만 바꾸기: 앞 학생은 그대로, 이 학생은 n쪽, 뒤 학생들은 '학생당 쪽 수'로 다시 나누고 번호는 이어서
+function setStuPages(cls, g, n) {
+  subPids(cls);
+  const live = cls.pages.map((p, i) => i).filter(i => !cls.pages[i].skip);
+  const first = g.pages[0], pos = live.indexOf(first); if (pos < 0) return null;
+  n = Math.max(1, Math.min(n, live.length - pos));
+  const per = Math.max(1, Number(cls.perStudent) || 1);
+  const starts = cls.starts.filter(i => i < first).concat([first]);
+  for (let k = pos + n; k < live.length; k += per) starts.push(live[k]);
+  const before = cls.subs.filter(x => x.pages[0] < first).map(x => ({ pid: cls.pages[x.pages[0]].id, no: x.no, fixed: !!x.fixed }));
+  const absent = no => cls.students[no] && cls.students[no].status === '미응시';
+  const used = new Set(before.map(b => b.no).concat([g.no]));
+  cls.starts = starts;
+  const groups = []; let cur = null;
+  cls.pages.forEach((p, i) => { if (p.skip) return; if (!cur || starts.includes(i)) { cur = { pages: [] }; groups.push(cur); } cur.pages.push(i); });
+  let nx = g.no;
+  cls.subs = groups.map(gr => {
+    const pid = cls.pages[gr.pages[0]].id, b = before.find(x => x.pid === pid);
+    let no, fixed = false;
+    if (b) { no = b.no; fixed = b.fixed; }
+    else if (gr.pages[0] === first) { no = g.no; fixed = !!g.fixed; }
+    else { do { nx++; } while (absent(nx) || used.has(nx)); no = nx; used.add(no); }
+    return { id: uid(), no, fixed, pages: gr.pages, pids: gr.pages.map(i => cls.pages[i].id) };
+  });
+  return { n, per, after: groups.length - before.length - 1 };
+}
 function splitEvery(cls, k) {
   cls.perStudent = k;
   cls.starts = []; let c = 0;
@@ -1219,8 +1245,8 @@ function vPages(kid) {
     return `<div class="th ${s ? 'start' : ''} ${p.skip ? 'skip' : ''} ${on ? 'sel' : ''}" draggable="true" data-pi="${i}" data-pid="${p.id}">
       <img data-thumb="${p.id}:t" alt="" data-act="bigpage" data-i="${i}" draggable="false">
       <button class="pchk" data-pchk="${i}" title="고르기 (Ctrl·Shift 를 누르고 쪽을 눌러도 돼요)">${on ? ic('check') : ''}</button>
-      ${s ? `<span class="badge">${s.no}번</span>` : w ? `<span class="badge sub">${w.no}번 ${w.k}/${w.n}</span>` : ''}
-      <div class="tools"><button class="rot" data-act="prot" data-i="${i}" title="이 쪽을 시계 방향으로 90° 돌리기">↻</button>${nextBtn || startBtn}${!p.skip && w && w.n > 1 ? `<button data-act="detach" data-i="${i}" title="이 쪽을 ${w.no}번에서 떼어 따로 둬요(지워지지 않아요)">빼기</button>` : `<button data-act="togskip" data-i="${i}" title="${p.skip ? '다시 채점에 넣기' : '이 쪽을 채점에서 빼기(그림은 남음)'}">${p.skip ? '되살리기' : '제외'}</button>`}</div>
+      ${s ? `<span class="badge">${s.no}번</span><span class="pcnt" title="이 학생의 쪽 수 — 바꾸면 뒤 학생들은 학생당 ${cls.perStudent}쪽으로 다시 나눠요(번호는 이어서)"><button data-act="pcount" data-i="${i}" data-d="-1">−</button><b>${s.pages.length}쪽</b><button data-act="pcount" data-i="${i}" data-d="1">+</button></span>` : w ? `<span class="badge sub">${w.no}번 ${w.k}/${w.n}</span>` : ''}
+      <div class="tools"><button class="rot" data-act="prot" data-i="${i}" title="이 쪽을 시계 방향으로 90° 돌리기">↻</button><span class="sp"></span><button data-act="togskip" data-i="${i}" title="${p.skip ? '다시 채점에 넣기' : '이 쪽을 채점에서 빼기(빈 쪽·표지 등, 그림은 남음)'}">${p.skip ? '되살리기' : '제외'}</button></div>
       <div class="cap"><span>${i + 1}쪽</span>${s ? `<span>번호 <input class="ptinput" style="width:46px" type="number" value="${s.no}" data-act="setno" data-i="${i}"></span>` : ''}</div>
     </div>`;
   }).join('');
@@ -1273,7 +1299,7 @@ function vPages(kid) {
     ${over.length ? `<p class="note" style="margin-top:12px">답안이 학생 수보다 많아요(${over.map(s => s.no + '번').join(', ')}). 쪽 수나 빼야 할 쪽을 확인하세요.</p>` : ''}
     ${!cls.masks.length ? `<p class="note blue" style="margin-top:12px">AI 로 보내기 전에 <b>이름 칸 가리기</b>를 해 주세요.</p>` : ''}
   </div>
-  <p class="small muted" style="margin:0 0 8px">쪽을 <b>끌어서</b> 옮겨요. 이어붙인 학생은 <b>쪽들이 함께</b> 움직이고, 한 쪽만 옮기려면 네모로 고른 뒤 끌어요(또는 Alt+끌기). 여러 쪽은 네모(또는 <b>Ctrl·Shift + 누르기</b>)로 골라 함께 끌고, <b>빈 곳</b>이나 <b>Esc</b>로 풀어요. <b>Ctrl+A</b> 모두 · <b>Delete</b> 지우기. 쪽의 <b>오른쪽</b>에 놓으면 그 학생에 붙고, 학생 첫 쪽의 <b>왼쪽</b>에 놓으면 새 학생으로 들어가요. 학생의 마지막 쪽 <b>→N번</b> = 그 쪽을 뒤 학생에게, 쪽을 고른 뒤 <b>학생 N번에 붙이기</b> = 아무 학생에게. <b>빼기</b> = 학생에서 떼어 따로 두기, <b>제외</b> = 채점에서 빼기.</p>
+  <p class="small muted" style="margin:0 0 8px">쪽 수가 다른 학생은 그 학생 첫 쪽 오른쪽 위 <b>− +</b> 로 쪽 수를 바꾸세요. 뒤 학생들은 학생당 쪽 수로 저절로 다시 나뉘고 번호는 이어져요. 빈 쪽·표지는 <b>제외</b>. 쪽을 <b>끌어서</b> 옮길 수도 있어요(네모로 여러 쪽 고르기 · Ctrl+A 모두 · Delete 지우기 · Esc 풀기).</p>
   ${selBar}
   <div class="thumbs" id="thumbs">${thumbs}</div>`;
 }
@@ -2945,6 +2971,16 @@ const ACT = {
     undoToast('답안 그림을 모두 지웠어요. 새 파일을 올리세요.');
   },
   replacefiles(el) { filePick(true, el.dataset.id, true); },
+  pcount(el, e) {
+    e && (e.preventDefault(), e.stopPropagation());
+    const { cls } = gPages(); const i = Number(el.dataset.i), d = Number(el.dataset.d);
+    const g = cls.subs.find(x => x.pages[0] === i); if (!g) return;
+    const want = g.pages.length + d; if (want < 1) return;
+    snap(`${g.no}번 ${want}쪽으로`);
+    const r = setStuPages(cls, g, want); if (!r) return;
+    save(); rerender();
+    toast(`${g.no}번을 ${r.n}쪽으로 바꿨어요. 뒤 학생 ${r.after}명은 ${r.per}쪽씩 다시 나눴어요(번호는 이어서). 다른 학생도 쪽 수가 다르면 그 학생의 − + 를 누르세요.`, 5000);
+  },
   detach(el) {
     const { cls } = gPages(); const pi = Number(el.dataset.i), pid = cls.pages[pi].id;
     const g = cls.subs.find(x => x.pages.includes(pi)); if (!g || g.pages.length < 2) return;
