@@ -1923,7 +1923,11 @@ function stuForm(cls, no) { const s = cls.students[no]; return s && s.form != nu
 function keyFor(task, cls, no) { const f = stuForm(cls, no); return ensureMap(task, (task.keys || {})[f]) || keyOf(task, cls); }
 function keyFromAI(task, r, from, sample) {
   const k = {
-    answers: (r.answers || []).map(a => ({ no: String(a.no || '').replace(/번/g, '').trim(), q: a.question || '', answer: a.answer || '', guide: a.guide || '' })),
+    answers: (r.answers || []).map(a => {
+      const type = ['student', 'open'].includes(a.type) ? a.type : 'fixed';
+      const rule = [a.keywords ? `필수 키워드: ${a.keywords}` : '', type !== 'fixed' ? (a.rule || '') : ''].filter(Boolean).join(' · ');
+      return { no: String(a.no || '').replace(/번/g, '').trim(), q: a.question || '', answer: a.answer || '', guide: [type === 'fixed' && a.rule ? a.rule : '', a.guide || ''].filter(Boolean).join(' · '), type, rule, keywords: a.keywords || '', typedBy: 'sheet' };
+    }),
     crit: task.criteria.map((c, i) => { const x = (r.criteria || []).find(y => Number(y.index) === i + 1) || {}; return { qnos: String(x.questions || '').replace(/번/g, '').trim(), guide: x.guide || '' }; }),
     checked: false, at: Date.now(), from, sample,
   };
@@ -2075,7 +2079,8 @@ function keyModal(task, cls, then, form) {
         <div class="mapimg"><img id="mapimg" alt=""></div>` : '<p class="muted small">답안지가 없어요.</p>'}</div>
       <div class="mapright">
         <div class="row ${byForm ? 'hide' : ''}" style="gap:6px"><span class="small muted">시험지 형</span><input class="in" id="kform" value="${esc(formOf(cls))}" style="width:64px" placeholder="예: C"><span class="small faint">${others.length ? `같은 형: ${esc(others.join(', '))}` : '형이 같은 반은 이 정답표를 함께 써요'}</span></div>
-        <div class="sec-h" style="margin:12px 0 6px">문항별 정답 <span class="faint small" style="font-weight:400">AI 가 시험지를 풀어 만든 것 — 틀린 곳을 고쳐 주세요</span><span class="sp"></span><button class="lnk" id="ktype" type="button" title="학생 4명의 답을 비교해 문항마다 정답 구조를 다시 정해요">${ic('bot')}유형 자동으로 정하기</button></div>
+        <div class="sec-h" style="margin:12px 0 6px">문항별 정답 <span class="faint small" style="font-weight:400">AI 가 시험지를 풀어 만든 것 — 틀린 곳을 고쳐 주세요</span><span class="sp"></span><button class="lnk" id="ktype" type="button" title="지금 정답표는 그대로 두고, 학생 4명의 답을 비교해 문항마다 정답 구조(유형)만 다시 정해요">${ic('bot')}유형 자동으로 정하기</button><button class="lnk" id="kremake" type="button" style="margin-left:10px" title="문항지를 다시 읽어 정답·유형·판단 규칙을 처음부터 새로 만들어요">↻ 정답표 다시 만들기</button></div>
+        ${key.typedBy !== 'sheet' && !key.typed ? `<div class="note small" style="margin:0 0 8px">이 정답표는 문항 유형을 정하지 않은 채 만들어졌어요(모두 '정답 하나'). <b>유형 자동으로 정하기</b>나 <b>정답표 다시 만들기</b>를 눌러 주세요.</div>` : ''}
         <p class="small ${key.answers.some(a => a.type && a.type !== 'fixed') ? 'muted' : 'faint'}" style="margin:0 0 6px">${key.typed ? `학생 ${key.typed}명의 답을 비교해 문항 유형을 정했어요${key.answers.some(a => a.type && a.type !== 'fixed') ? ' — <b>학생 조건에 따라·열린 답</b> 문항은 정답 대신 규칙으로 판단해요. 맞는지 확인해 주세요.' : '. 모두 정답이 하나인 문항이에요.'}` : '문항마다 정답 구조를 고를 수 있어요(학생마다 조건이 달라 정답이 다르면 \'학생 조건에 따라\').'}</p>
         <div class="ktb" id="ktb">${key.answers.map(ansRow).join('')}</div><button class="btn sm ghost" id="kadd">+ 문항</button>
         <div class="sec-h" style="margin:14px 0 6px">채점 기준 ↔ 문항 <span class="sp"></span><button class="lnk" id="kord" type="button">문항 순서대로 1:1</button></div>
@@ -2134,6 +2139,18 @@ function keyModal(task, cls, then, form) {
     const b = $('#ktype'); collect(); b.disabled = true; b.textContent = '학생 답 비교 중…';
     try { await classifyKey(task, key, sm ? sm.k : cls); save(); toast(`학생 ${key.typed || 0}명의 답을 비교해 유형을 정했어요.`); keyModal(task, cls, then, form); }
     catch (e) { toast('유형을 정하지 못했어요: ' + e.message, 4500); b.disabled = false; b.textContent = '유형 자동으로 정하기'; }
+  };
+  $('#kremake').onclick = () => {
+    const kf2 = byForm ? form : formOf(cls);
+    const share = task.classes.filter(k => k.formChecked && formOf(k) === kf2).map(k => k.name);
+    if (!confirm(`문항지를 다시 읽어 정답표를 새로 만들까요?${share.length > 1 ? `
+(같은 형을 쓰는 ${share.join(', ')} 모두 새 정답표를 써요)` : ''}
+고쳐 둔 내용은 사라지지만 Ctrl+Z 로 되돌릴 수 있어요.`)) return;
+    snap('정답표 다시 만들기');
+    delete task.keys[kf2]; save(); closeModal(true);
+    const tcls = (key.sample && findClass(key.sample.k).cls) || cls;
+    keyJob(task, tcls, then || (() => rerender()));
+    toast('정답표를 새로 만드는 중이에요. 오른쪽 아래에서 볼 수 있어요.', 3000);
   };
   $('#ktb').onchange = e => { const t = e.target.closest('.kty'); if (!t) return; const r = t.closest('.kr'); const ru = $('.krule', r); ru.closest('.krw').classList.toggle('hide', t.value === 'fixed'); $('.krl', r).textContent = t.value === 'open' ? '꼭 들어갈 요소' : '판단 규칙'; t.classList.toggle('on', t.value !== 'fixed'); r.classList.toggle('nf', t.value !== 'fixed'); ru.placeholder = t.value === 'open' ? '꼭 들어갈 요소' : '판단 규칙: 학생이 적은 조건·관찰에서 결론을 어떻게 끌어내면 맞는지'; if (t.value !== 'fixed') ru.focus(); };
   $('#ktb').onclick = e => { const d = e.target.closest('[data-kdel]'); if (d) d.closest('.kr').remove(); };
