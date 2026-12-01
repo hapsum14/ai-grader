@@ -2544,11 +2544,15 @@ function classTotal(c, cname) {
     const cells = pairs.map(({ t, k }) => {
       if (no > k.size) return { st: '명단에 없음', score: null, seteuk: '', s: {} };
       const s = k.students[no] || {}, st = statusOf(k, no), away = st === '미응시' || st === '미제출';
-      // 미응시·미제출은 선생님이 직접 정한 점수만(예전에 채점한 기준 체크는 쓰지 않음)
-      const score = away ? (s.special != null ? s.special : s.override != null ? s.override : null) : scoreOf(t, s);
+      // 점수는 채점 화면에 보이는 그대로. 미제출·미응시라도 점수가 입력돼 있으면 채점된 것으로 보고 더한다
+      const score = scoreOf(t, s);
       const text = oneLine(s.seteuk);
       if (st === '채점 전') { notes.push(`${t.name}: 채점 전`); sumUp.grade++; }
-      else if (away) { if (score == null) notes.push(`${t.name}: ${st}`); if (text) notes.push(`${t.name}: ${st}인데 세특이 있음`); }
+      else if (away) {
+        if (score == null) { notes.push(`${t.name}: ${st}(점수 없음)`); if (text) notes.push(`${t.name}: ${st}인데 세특이 있음`); }
+        // 답안이 없어졌는데 예전 AI 점수만 남은 경우(선생님이 정한 점수가 아님)는 확인하도록 알린다
+        else if (s.ai && !s.done && s.special == null && s.override == null) { notes.push(`${t.name}: ${st}인데 AI 채점 점수가 있음(확인 전)`); sumUp.confirm++; }
+      }
       else {
         if (score == null) { notes.push(`${t.name}: 점수 없음`); sumUp.noScore++; }
         if (st === 'AI 채점') { notes.push(`${t.name}: 선생님 확인 전`); sumUp.confirm++; }
@@ -2582,16 +2586,24 @@ function vSeteuk(cid, cname) {
   crumb([[c.name, '#/c/' + c.id], [cname + ' 종합']]);
   const d = classTotal(c, cname), left = totalLeft(d);
   if (!d.pairs.length) return '<div class="card empty">이 반의 답안이 아직 없어요.</div>';
-  const rows = d.rows.map(r => `<tr><td><b>${r.no}</b></td>${r.cells.map((x, i) => `<td class="r">${r.no > d.pairs[i].k.size ? '<span class="faint">-</span>' : `<a class="tlink" href="#/g/${d.pairs[i].k.id}/${r.no}" title="채점 화면 열기">${x.score != null ? esc(x.score) : `<span class="faint small">${esc(x.st === 'AI 채점' ? '점수 없음' : x.st)}</span>`}</a>`}</td>`).join('')}
-      <td class="r"><b>${r.total == null ? '<span class="faint">-</span>' : r.total}</b></td>
-      <td class="small ttxt">${esc(r.text) || '<span class="faint">-</span>'}</td><td class="r"><span class="pill ${r.bytes > SET_MAX ? 'bad' : r.bytes ? 'ok' : ''}">${r.bytes}B</span></td>
-      <td class="small muted tnote">${r.notes.map(esc).join('<br>')}</td></tr>`).join('');
+  const cell = (r, x, i) => {
+    if (r.no > d.pairs[i].k.size) return '<span class="faint">-</span>';
+    const away = x.st === '미제출' || x.st === '미응시';
+    return `<a class="tlink" href="#/g/${d.pairs[i].k.id}/${r.no}" title="${esc(d.pairs[i].t.name)} — 채점 화면 열기">${x.score != null ? esc(x.score) + (away ? `<small>${esc(x.st)}</small>` : '') : `<span class="faint small">${esc(x.st === 'AI 채점' || x.st === '채점 완료' ? '점수 없음' : x.st)}</span>`}</a>`;
+  };
+  const rows = d.rows.map(r => `<tr><td class="c"><b>${r.no}</b></td>${r.cells.map((x, i) => `<td class="c">${cell(r, x, i)}</td>`).join('')}
+      <td class="c tsum">${r.total == null ? '<span class="faint">-</span>' : r.total}</td>
+      <td>${r.text ? `<div class="ttxt${G.totOpen && G.totOpen.has(cid + cname + r.no) ? ' open' : ''}" data-act="totmore" data-k="${esc(cid + cname + r.no)}" title="누르면 펼치고 접어요">${esc(r.text)}</div>` : '<span class="faint">-</span>'}</td>
+      <td class="tnote">${r.bytes ? `<span class="pill ${r.bytes > SET_MAX ? 'bad' : 'ok'}">${r.bytes.toLocaleString()}B</span>` : ''}${r.notes.map(x => `<div>${esc(x)}</div>`).join('')}</td></tr>`).join('');
+  const n = d.pairs.length;
   return `<div class="row between" style="margin-bottom:14px"><div><div class="title">${esc(cname)} 종합 ${totalBadge(d)}</div>
     <div class="sub">${esc(c.name)} · 수행평가 ${d.pairs.length}/${c.tasks.length}개 · 만점 합계 ${d.max}점 · 세특은 수행평가 순서대로 이어 붙여요(한도 ${SET_MAX.toLocaleString()}B)</div></div>
-    <button class="btn primary" data-act="xlsxall" data-id="${c.id}" data-n="${esc(cname)}">${ICON.down}${d.state === 'todo' ? '지금까지 결과 엑셀' : '종합 엑셀 내보내기'}</button></div>
+    <div class="row"><button class="btn" data-act="totall">${G.totAll ? '세특 모두 접기' : '세특 모두 펼치기'}</button><button class="btn primary" data-act="xlsxall" data-id="${c.id}" data-n="${esc(cname)}">${ICON.down}${d.state === 'todo' ? '지금까지 결과 엑셀' : '종합 엑셀 내보내기'}</button></div></div>
     ${left.length ? `<div class="card note" style="margin-bottom:12px"><b>${d.state === 'todo' ? '아직 남은 일' : '내보내기 전에 확인할 것'}</b> — ${left.map(esc).join(' · ')}</div>` : ''}
-    <div class="card scroll-x" style="padding:6px 10px"><table class="tb ttot"><thead><tr><th>번호</th>${d.pairs.map(x => `<th class="r">${esc(x.t.name)}<br><small class="faint">${x.t.maxScore}점</small></th>`).join('')}<th class="r">합계<br><small class="faint">${d.max}점</small></th><th>세특(이어 붙임)</th><th class="r">바이트</th><th>확인할 점</th></tr></thead><tbody>${rows}</tbody></table></div>
-    <p class="small muted" style="margin-top:8px">합계는 모든 수행평가에 점수가 있는 학생만 나와요. 미응시·미제출 학생은 채점 화면에서 점수(특수 상황 점수 등)를 정하면 합계에 들어가요.</p>`;
+    <div class="card totwrap"><table class="tb ttot${G.totAll ? ' all' : ''}" style="min-width:${48 + 84 * n + 64 + 190 + 300}px">
+      <colgroup><col style="width:48px">${'<col style="width:84px">'.repeat(n)}<col style="width:64px"><col><col style="width:190px"></colgroup>
+      <thead><tr><th class="c">번호</th>${d.pairs.map(x => `<th class="c" title="${esc(x.t.name)}"><span class="tname">${esc(x.t.name)}</span><small>${x.t.maxScore}점</small></th>`).join('')}<th class="c">합계<small>${d.max}점</small></th><th>세특(이어 붙임)</th><th>바이트·확인할 점</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <p class="small muted" style="margin-top:8px">합계는 모든 수행평가에 점수가 있는 학생만 나와요. 미제출·미응시여도 점수가 입력돼 있으면 합계에 들어가고, 점수가 없으면 칸을 눌러 채점 화면에서 정하세요.</p>`;
 }
 
 /* ================= 설정 ================= */
@@ -2863,8 +2875,8 @@ function xlsxAll(cid, cname) {
     merges.push({ s: { r: 0, c: at }, e: { r: 0, c: at + w - 1 } });
   });
   const ws2 = XLSX.utils.aoa_to_sheet([h1, h2, ...d.rows.map(r => [r.no, ...r.cells.flatMap((x, i) => {
-    const t = d.pairs[i].t, graded = x.st === 'AI 채점' || x.st === '채점 완료';
-    const marks = t.criteria.map((_, k) => !graded || !x.s.touched || x.s.special != null ? '' : t.mode === 'points' ? ((x.s.pts || [])[k] || 0) : ((x.s.checks || [])[k] ? 'O' : 'X'));
+    const t = d.pairs[i].t;
+    const marks = t.criteria.map((_, k) => x.st === '채점 전' || !x.s.touched || x.s.special != null ? '' : t.mode === 'points' ? ((x.s.pts || [])[k] || 0) : ((x.s.checks || [])[k] ? 'O' : 'X'));
     return [x.st === 'AI 채점' ? '확인 필요' : x.st, ...marks, x.score != null ? Number(x.score) : ''];
   })])]);
   ws2['!merges'] = merges; ws2['!cols'] = h2.map((h, i) => ({ wch: i && h === '상태' ? 10 : 7 }));
@@ -2884,6 +2896,13 @@ function xlsxAll(cid, cname) {
 
 /* ================= 동작 ================= */
 const ACT = {
+  totmore(el) {
+    if (String(window.getSelection())) return; // 글을 끌어서 고르는 중
+    const t = el.closest('.ttot'); if (t.classList.contains('all')) return;
+    G.totOpen = G.totOpen || new Set(); const on = el.classList.toggle('open');
+    if (on) G.totOpen.add(el.dataset.k); else G.totOpen.delete(el.dataset.k);
+  },
+  totall() { G.totAll = !G.totAll; G.totOpen = new Set(); rerender(); },
   navback() { history.back(); },
   navfwd() { history.forward(); },
   undo() { undoMove(UNDO.stack, UNDO.redo, '되돌렸'); },
