@@ -648,8 +648,7 @@ function classBadge(task, cls) {
   const n = classCounts(cls);
   let needSet = 0;
   for (let i = 1; i <= cls.size; i++) {
-    const st = statusOf(cls, i), s = cls.students[i];
-    if ((st === 'AI 채점' || st === '채점 완료') && !(s && s.seteuk) && !(s && s.ai && noSeteukBasis(task, s))) needSet++;
+    if (needSeteuk(task, cls, i)) needSet++;
   }
   if (n['채점 전'] || needSet) return `<b>${doneCount(cls)}/${cls.size}</b>`;
   if (n['AI 채점']) return `<b class="kbadge ai" title="채점·세특은 다 됐어요. 선생님 확인이 ${n['AI 채점']}명 남았어요">확인 ${n['AI 채점']}</b>`;
@@ -1064,7 +1063,8 @@ function copyTask(course, t) {
 function vCourse(cid) {
   const c = findCourse(cid); if (!c) return '<div class="card empty">과목을 찾을 수 없습니다. <a href="#/">처음으로</a></div>';
   crumb([[c.name]]);
-  const names = [...new Set(c.tasks.flatMap(t => t.classes.map(k => k.name)))];
+  const seen = new Set(); // 띄어쓰기만 다른 반 이름은 같은 반으로
+  const names = c.tasks.flatMap(t => t.classes.map(k => k.name)).filter(n => { const k = String(n).replace(/\s/g, ''); return !seen.has(k) && seen.add(k); });
   const meta = courseMeta(c);
   return `
   <div class="phead"><div class="pt"><h1>${esc(c.name)}</h1><div class="sub">${esc(meta)}
@@ -1078,8 +1078,8 @@ function vCourse(cid) {
       ${c.planText ? `<button data-act="showplan" data-id="${c.id}">${ic('task')}평가계획서 글 보기</button>` : ''}
       <button class="danger" data-act="delcourse" data-id="${c.id}">${ic('trash')}과목 지우기</button></div></details></div>
   <div class="tks">${c.tasks.map(t => taskCard(t)).join('')}<button class="tk tk-add" data-act="addtask" data-id="${c.id}">${ic('plus')}<b>수행평가 추가</b><span>빈 채점 기준으로 새로 만들기</span></button></div>
-  ${names.length ? `<div class="sec-h" style="margin-top:22px">${ICON.grad}반별 세특 모아보기</div>
-    <div class="row">${names.map(n => `<a class="btn sm" href="#/s/${c.id}/${encodeURIComponent(n)}">${esc(n)}</a>`).join('')}</div>` : ''}`;
+  ${names.length ? `<div class="sec-h" style="margin-top:22px">${ICON.grad}반별 종합 <span class="faint small" style="font-weight:400">모든 수행평가 점수 합계 + 이어 붙인 세특</span></div>
+    <div class="totrow">${names.map(n => { const d = classTotal(c, n), l = totalLeft(d); return `<div class="totc"><a href="#/s/${c.id}/${encodeURIComponent(n)}" title="${esc(l.join('\n') || '모든 수행평가가 끝났어요')}"><b>${esc(n)}</b>${totalBadge(d)}<small class="faint">수행평가 ${d.pairs.length}/${c.tasks.length}개</small></a><button class="btn sm ${d.state === 'ok' ? 'primary' : ''}" data-act="xlsxall" data-id="${c.id}" data-n="${esc(n)}" title="종합 엑셀로 내보내기">${ICON.down}엑셀</button></div>`; }).join('')}</div>` : ''}`;
 }
 
 /* ================= 채점 기준(수행평가) 화면 ================= */
@@ -1535,7 +1535,8 @@ function vClass(kid) {
       <a href="#/k/${cls.id}/pages">${ICON.img}답안 나누기 · 이름 가리기</a>
       <div class="mcap">내보내기</div>
       <button data-act="copyall" data-id="${cls.id}">${ic('copy')}세특 모두 복사</button>
-      <button data-act="xlsx" data-id="${cls.id}">${ic('down')}엑셀로 내보내기</button>
+      <button data-act="xlsx" data-id="${cls.id}">${ic('down')}이 수행평가만 엑셀로</button>
+      <a href="#/s/${course.id}/${encodeURIComponent(cls.name)}">${ICON.grad}반 종합(모든 수행평가)</a>
       <div class="mcap">반</div>
       <button data-act="renameclass" data-id="${cls.id}">${ic('pen')}반 이름 바꾸기</button>
       <button class="danger" data-act="delclass" data-id="${cls.id}">${ic('trash')}반 지우기</button></div></details>
@@ -2518,22 +2519,79 @@ async function runBatch(title, items, fn, opt = {}) {
   if (!j.fail) setTimeout(() => { const k = JOBS.indexOf(j); if (k >= 0 && !j.open) { JOBS.splice(k, 1); renderJobs(); } }, 60000);
 }
 
-/* ================= 세특 모아보기 ================= */
+/* ================= 반 종합(모든 수행평가 점수 · 세특) ================= */
+const SET_MAX = 1500; // 과목 세특 한도(바이트)
+const oneLine = t => String(t || '').replace(/\s*\n+\s*/g, ' ').trim();
+// 세특을 써야 하는데 아직 없는 학생인지(백지·특수 점수처럼 쓸 근거가 없으면 제외)
+function needSeteuk(task, cls, no) {
+  const st = statusOf(cls, no), s = cls.students[no];
+  if (st !== 'AI 채점' && st !== '채점 완료') return false;
+  return !(s && (s.seteuk || s.special != null || (s.ai && noSeteukBasis(task, s))));
+}
+// 한 반의 모든 수행평가를 번호로 모은다. 합계는 모든 수행평가에 점수가 있을 때만(일부만 더한 점수를 합계로 보이지 않게)
+function classTotal(c, cname) {
+  const key = v => String(v || '').replace(/\s/g, '');
+  const pairs = [], missing = [], dup = [];
+  c.tasks.forEach(t => {
+    const ks = t.classes.filter(k => key(k.name) === key(cname));
+    if (!ks.length) missing.push(t.name); else { pairs.push({ t, k: ks[0] }); if (ks.length > 1) dup.push(t.name); }
+  });
+  const size = pairs.length ? Math.max(...pairs.map(x => x.k.size)) : 0;
+  const sumUp = { grade: 0, seteuk: 0, confirm: 0, stale: 0, noScore: 0, over: 0 };
+  const rows = [];
+  for (let no = 1; no <= size; no++) {
+    const notes = [];
+    const cells = pairs.map(({ t, k }) => {
+      if (no > k.size) return { st: '명단에 없음', score: null, seteuk: '', s: {} };
+      const s = k.students[no] || {}, st = statusOf(k, no), away = st === '미응시' || st === '미제출';
+      // 미응시·미제출은 선생님이 직접 정한 점수만(예전에 채점한 기준 체크는 쓰지 않음)
+      const score = away ? (s.special != null ? s.special : s.override != null ? s.override : null) : scoreOf(t, s);
+      const text = oneLine(s.seteuk);
+      if (st === '채점 전') { notes.push(`${t.name}: 채점 전`); sumUp.grade++; }
+      else if (away) { if (score == null) notes.push(`${t.name}: ${st}`); if (text) notes.push(`${t.name}: ${st}인데 세특이 있음`); }
+      else {
+        if (score == null) { notes.push(`${t.name}: 점수 없음`); sumUp.noScore++; }
+        if (st === 'AI 채점') { notes.push(`${t.name}: 선생님 확인 전`); sumUp.confirm++; }
+        if (needSeteuk(t, k, no)) { notes.push(`${t.name}: 세특 없음`); sumUp.seteuk++; }
+        if (text && s.seteukStale) { notes.push(`${t.name}: 판단이 바뀌어 세특을 다시 써야 함`); sumUp.stale++; }
+      }
+      return { st, score, seteuk: text, s };
+    });
+    missing.forEach(n => notes.push(`${n}: 이 반 답안 없음`));
+    const full = !missing.length && cells.length && cells.every(x => x.score != null);
+    const total = full ? Math.round(sum(cells.map(x => Number(x.score))) * 100) / 100 : null;
+    const text = cells.map(x => x.seteuk).filter(Boolean).join(' '), bytes = App.bytes(text);
+    if (bytes > SET_MAX) { notes.push(`세특이 ${SET_MAX.toLocaleString()}B를 넘음`); sumUp.over++; }
+    rows.push({ no, cells, total, text, bytes, notes });
+  }
+  const todo = missing.length || dup.length || sumUp.grade || sumUp.seteuk || sumUp.noScore || !pairs.length;
+  const check = sumUp.confirm || sumUp.stale || sumUp.over;
+  return { pairs, missing, dup, rows, max: sum(c.tasks.map(t => Number(t.maxScore) || 0)), n: sumUp, state: todo ? 'todo' : check ? 'check' : 'ok' };
+}
+// 남은 일을 짧게
+function totalLeft(d) {
+  return [d.missing.length ? `아직 이 반이 없는 수행평가: ${d.missing.join(', ')}` : '', d.dup.length ? `같은 이름의 반이 둘 이상(첫 번째만 씀): ${d.dup.join(', ')}` : '',
+    d.n.grade ? `채점 전 ${d.n.grade}건` : '', d.n.noScore ? `점수 없음 ${d.n.noScore}건` : '', d.n.seteuk ? `세특 없음 ${d.n.seteuk}건` : '',
+    d.n.confirm ? `선생님 확인 전 ${d.n.confirm}건` : '', d.n.stale ? `세특 다시 쓰기 ${d.n.stale}건` : '', d.n.over ? `세특 ${SET_MAX.toLocaleString()}B 넘음 ${d.n.over}명` : ''].filter(Boolean);
+}
+function totalBadge(d) {
+  return d.state === 'ok' ? '<b class="kbadge ok">✓ 모두 끝남</b>' : d.state === 'check' ? '<b class="kbadge ai">확인할 것 있음</b>' : '<b class="kbadge">진행 중</b>';
+}
 function vSeteuk(cid, cname) {
   const c = findCourse(cid); if (!c) return '<div class="card empty">과목을 찾을 수 없습니다.</div>';
-  crumb([[c.name, '#/c/' + c.id], [cname + ' 세특 모아보기']]);
-  const pairs = c.tasks.map(t => ({ t, k: t.classes.find(k => k.name === cname) })).filter(x => x.k);
-  const size = Math.max(...pairs.map(x => x.k.size));
-  const rows = Array.from({ length: size }, (_, i) => i + 1).map(no => {
-    const parts = pairs.map(x => (x.k.students[no] || {}).seteuk || '');
-    const all = parts.filter(Boolean).join(' ');
-    const b = App.bytes(all);
-    return `<tr><td><b>${no}</b></td>${parts.map(p => `<td class="small">${esc(p) || '<span class="faint">-</span>'}</td>`).join('')}<td class="r"><span class="pill ${b > 1500 ? 'bad' : b ? 'ok' : ''}">${b}B</span></td></tr>`;
-  }).join('');
-  return `<div class="row between" style="margin-bottom:14px"><div><div class="title">${esc(cname)} · 세특 모아보기</div>
-    <div class="sub">수행평가별 초안을 이어 붙인 길이를 함께 봅니다(과목 세특 한도 1,500B).</div></div>
-    <button class="btn" data-act="xlsxall" data-id="${c.id}" data-n="${esc(cname)}">${ICON.down}엑셀로 내보내기</button></div>
-    <div class="card scroll-x" style="padding:6px 10px"><table class="tb"><thead><tr><th>번호</th>${pairs.map(x => `<th>${esc(x.t.name)}</th>`).join('')}<th class="r">합계</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  crumb([[c.name, '#/c/' + c.id], [cname + ' 종합']]);
+  const d = classTotal(c, cname), left = totalLeft(d);
+  if (!d.pairs.length) return '<div class="card empty">이 반의 답안이 아직 없어요.</div>';
+  const rows = d.rows.map(r => `<tr><td><b>${r.no}</b></td>${r.cells.map((x, i) => `<td class="r">${r.no > d.pairs[i].k.size ? '<span class="faint">-</span>' : `<a class="tlink" href="#/g/${d.pairs[i].k.id}/${r.no}" title="채점 화면 열기">${x.score != null ? esc(x.score) : `<span class="faint small">${esc(x.st === 'AI 채점' ? '점수 없음' : x.st)}</span>`}</a>`}</td>`).join('')}
+      <td class="r"><b>${r.total == null ? '<span class="faint">-</span>' : r.total}</b></td>
+      <td class="small ttxt">${esc(r.text) || '<span class="faint">-</span>'}</td><td class="r"><span class="pill ${r.bytes > SET_MAX ? 'bad' : r.bytes ? 'ok' : ''}">${r.bytes}B</span></td>
+      <td class="small muted tnote">${r.notes.map(esc).join('<br>')}</td></tr>`).join('');
+  return `<div class="row between" style="margin-bottom:14px"><div><div class="title">${esc(cname)} 종합 ${totalBadge(d)}</div>
+    <div class="sub">${esc(c.name)} · 수행평가 ${d.pairs.length}/${c.tasks.length}개 · 만점 합계 ${d.max}점 · 세특은 수행평가 순서대로 이어 붙여요(한도 ${SET_MAX.toLocaleString()}B)</div></div>
+    <button class="btn primary" data-act="xlsxall" data-id="${c.id}" data-n="${esc(cname)}">${ICON.down}${d.state === 'todo' ? '지금까지 결과 엑셀' : '종합 엑셀 내보내기'}</button></div>
+    ${left.length ? `<div class="card note" style="margin-bottom:12px"><b>${d.state === 'todo' ? '아직 남은 일' : '내보내기 전에 확인할 것'}</b> — ${left.map(esc).join(' · ')}</div>` : ''}
+    <div class="card scroll-x" style="padding:6px 10px"><table class="tb ttot"><thead><tr><th>번호</th>${d.pairs.map(x => `<th class="r">${esc(x.t.name)}<br><small class="faint">${x.t.maxScore}점</small></th>`).join('')}<th class="r">합계<br><small class="faint">${d.max}점</small></th><th>세특(이어 붙임)</th><th class="r">바이트</th><th>확인할 점</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <p class="small muted" style="margin-top:8px">합계는 모든 수행평가에 점수가 있는 학생만 나와요. 미응시·미제출 학생은 채점 화면에서 점수(특수 상황 점수 등)를 정하면 합계에 들어가요.</p>`;
 }
 
 /* ================= 설정 ================= */
@@ -2783,19 +2841,45 @@ function xlsxClass(kid) {
   XLSX.writeFile(wb, fname(`${course.name}_${task.name}_${cls.name}.xlsx`));
 }
 function xlsxAll(cid, cname) {
-  const c = findCourse(cid);
-  const pairs = c.tasks.map(t => ({ t, k: t.classes.find(k => k.name === cname) })).filter(x => x.k);
-  const size = Math.max(...pairs.map(x => x.k.size));
-  const rows = [['번호', ...pairs.flatMap(x => [x.t.name + ' 점수', x.t.name + ' 세특']), '세특 합침', '바이트']];
-  for (let no = 1; no <= size; no++) {
-    const cells = []; const parts = [];
-    pairs.forEach(x => { const s = x.k.students[no] || {}; cells.push(scoreOf(x.t, s) ?? '', s.seteuk || ''); if (s.seteuk) parts.push(s.seteuk); });
-    const all = parts.join(' ');
-    rows.push([no, ...cells, all, App.bytes(all)]);
-  }
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), '세특 모아보기');
-  XLSX.writeFile(wb, fname(`${c.name}_${cname}_세특.xlsx`));
+  const c = findCourse(cid), d = classTotal(c, cname); if (!d.pairs.length) { toast('이 반의 답안이 아직 없어요.'); return; }
+  const wb = XLSX.utils.book_new(), n = d.pairs.length, col = XLSX.utils.encode_col;
+  const show = x => x.score != null ? Number(x.score) : x.st === 'AI 채점' || x.st === '채점 완료' ? '점수 없음' : x.st;
+  // ① 종합: 수행평가별 점수 + 합계 + 이어 붙인 세특
+  const head = ['번호', ...d.pairs.map(x => `${x.t.name} (${x.t.maxScore}점)`), `합계 (${d.max}점)`, '세특', '세특 바이트', '확인할 점'];
+  const ws = XLSX.utils.aoa_to_sheet([head, ...d.rows.map(r => [r.no, ...r.cells.map(show), r.total == null ? '' : r.total, r.text, r.bytes, r.notes.join(' / ')])]);
+  // 합계는 수식으로(점수를 고치면 함께 바뀜). 점수가 하나라도 비면 빈칸
+  if (!d.missing.length) d.rows.forEach((r, i) => {
+    const R = i + 2, rg = `B${R}:${col(n)}${R}`;
+    ws[`${col(n + 1)}${R}`] = { t: r.total == null ? 's' : 'n', v: r.total == null ? '' : r.total, f: `IF(COUNT(${rg})=${n},SUM(${rg}),"")` };
+  });
+  ws['!cols'] = head.map((h, i) => ({ wch: i === 0 ? 6 : i <= n ? Math.min(26, Math.max(12, h.length * 1.6)) : i === n + 1 ? 13 : i === n + 2 ? 100 : i === n + 3 ? 11 : 50 }));
+  ws['!autofilter'] = { ref: `A1:${col(head.length - 1)}${d.rows.length + 1}` };
+  XLSX.utils.book_append_sheet(wb, ws, '종합');
+  // ② 채점 기준별: 수행평가마다 기준 충족(O/X) 또는 항목 배점
+  const h1 = ['번호'], h2 = [''], merges = [{ s: { r: 0, c: 0 }, e: { r: 1, c: 0 } }];
+  d.pairs.forEach(({ t }) => {
+    const at = h1.length, w = t.criteria.length + 2;
+    h1.push(t.name, ...Array(w - 1).fill('')); h2.push('상태', ...t.criteria.map((_, i) => `기준${i + 1}`), '점수');
+    merges.push({ s: { r: 0, c: at }, e: { r: 0, c: at + w - 1 } });
+  });
+  const ws2 = XLSX.utils.aoa_to_sheet([h1, h2, ...d.rows.map(r => [r.no, ...r.cells.flatMap((x, i) => {
+    const t = d.pairs[i].t, graded = x.st === 'AI 채점' || x.st === '채점 완료';
+    const marks = t.criteria.map((_, k) => !graded || !x.s.touched || x.s.special != null ? '' : t.mode === 'points' ? ((x.s.pts || [])[k] || 0) : ((x.s.checks || [])[k] ? 'O' : 'X'));
+    return [x.st === 'AI 채점' ? '확인 필요' : x.st, ...marks, x.score != null ? Number(x.score) : ''];
+  })])]);
+  ws2['!merges'] = merges; ws2['!cols'] = h2.map((h, i) => ({ wch: i && h === '상태' ? 10 : 7 }));
+  XLSX.utils.book_append_sheet(wb, ws2, '채점 기준별');
+  // ③ 수행평가별 세특(따로 볼 때)
+  const ws3 = XLSX.utils.aoa_to_sheet([['번호', ...d.pairs.flatMap(x => [x.t.name, '바이트'])], ...d.rows.map(r => [r.no, ...r.cells.flatMap(x => [x.seteuk, x.seteuk ? App.bytes(x.seteuk) : ''])])]);
+  ws3['!cols'] = [{ wch: 6 }, ...d.pairs.flatMap(() => [{ wch: 70 }, { wch: 8 }])];
+  XLSX.utils.book_append_sheet(wb, ws3, '수행평가별 세특');
+  // ④ 채점 기준 글
+  const ws4 = XLSX.utils.aoa_to_sheet([['수행평가', '만점', '기준', '채점 기준', '배점'], ...d.pairs.flatMap(({ t }) => t.criteria.map((k, i) => [t.name, Number(t.maxScore) || '', `기준${i + 1}`, k.text, t.mode === 'points' ? k.points : '']))]);
+  ws4['!cols'] = [{ wch: 30 }, { wch: 6 }, { wch: 8 }, { wch: 90 }, { wch: 6 }];
+  XLSX.utils.book_append_sheet(wb, ws4, '채점 기준');
+  XLSX.writeFile(wb, fname(`${c.name}_${cname}_종합.xlsx`));
+  const left = totalLeft(d);
+  toast(left.length ? `엑셀로 내보냈어요. 확인할 것: ${left.join(' · ')}` : '모든 수행평가의 점수와 세특을 엑셀로 내보냈어요.', left.length ? 6000 : 3000);
 }
 
 /* ================= 동작 ================= */
