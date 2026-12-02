@@ -2262,8 +2262,12 @@ function rangeFor(task) {
 }
 function teacherChanged(task, s) { return !!(s.ai && s.touched && task.criteria.some((c, i) => { const a = s.ai.criteria.find(x => x.index === i + 1); return a && !!a.met !== finalMet(task, s, i); })); }
 // 채점 때 함께 쓴 세특 초안을 그대로 쓸 수 있는지(판단이 그대로이고, 분량·금지어·근거가 맞을 때)
+// 뜻이 바뀌지 않는 기호만 고쳐 둔다(가운뎃점 → 쉼표, 물결표 → 하이픈, 따옴표는 지움). 문항 기호(㉠ 등)는 AI 가 풀어 쓰게 한다
+function tidySeteuk(t) {
+  return String(t || '').replace(/\s*[·ㆍ]\s*/g, ', ').replace(/\s*[~∼〜]\s*/g, '-').replace(/[‘’“”"'「」『』]/g, '').replace(/\s+([.,])/g, '$1').replace(/ {2,}/g, ' ').trim();
+}
 function draftOK(task, s, rng) {
-  const d = s.ai && String(s.ai.observation || '').replace(/\s+/g, ' ').trim();
+  const d = s.ai && tidySeteuk(String(s.ai.observation || '').replace(/\s+/g, ' ').trim());
   if (!d || teacherChanged(task, s) || s.special != null || s.override != null || s.memo) return null;
   if (s.feedback && s.feedback !== s.ai.feedback) return null; // 선생님이 고친 피드백이 있으면 새로 쓴다
   const b = App.bytes(d); if (b < rng[0] * 0.9 || b > rng[1] + 15) return null;
@@ -2283,11 +2287,12 @@ async function runSeteuk(task, cls, no, signal) {
   if (ok) { s.seteuk = ok.text; s.seteukAI = ok.text; s.seteukStale = false; s.seteukFrom = 'draft'; save(); return { text: ok.text, b: ok.b, dist: 0, draft: true }; }
   const info = seteukInfo(task, s, cls, no);
   const styles = Style.pick(task, 3);
-  let best = null, prev = null, unsupported = [];
+  let best = null, prev = null, unsupported = [], fix = [];
   const all = (s.ai && s.ai.transcript) || '';
-  for (let k = 0; k < 3; k++) { if (k === 2 && !(best && best.b > rng[1])) break; // 세 번째는 너무 길 때만
-    const r = await AI.seteuk(task, info, rng, prev, signal, styles, unsupported.length ? { unsupported } : {});
-    const text = String(r.text || '').replace(/\s+/g, ' ').trim();
+  for (let k = 0; k < 3; k++) { if (k === 2 && !(best && (best.b > rng[1] || best.lint))) break; // 세 번째는 너무 길거나 규칙에 어긋날 때만
+    const r = await AI.seteuk(task, info, rng, prev, signal, styles, Object.assign(unsupported.length ? { unsupported } : {}, fix.length ? { fix } : {}));
+    const text = tidySeteuk(String(r.text || '').replace(/\s+/g, ' ').trim());
+    const lw = text ? lint(text, task) : [];
     const b = App.bytes(text);
     const dist = b > rng[1] ? b - rng[1] : b < rng[0] ? rng[0] - b : 0;
     // 문장마다 댄 근거 구절이 학생 답안에 실제로 있는지
@@ -2295,9 +2300,10 @@ async function runSeteuk(task, cls, no, signal) {
     const src = (all + ' ' + (s.memo || '')).trim(); // 학생 답 + 교사 메모가 근거
     const bad = src ? quotes.filter(q => !/교사|메모/.test(q) && !found(q, src)) : (text ? [text] : []);
     if (text && !quotes.length && all) bad.push('(근거 구절 없음)');
-    const score = dist + bad.length * 1000;
-    if (!best || score < best.score) best = { text, b, dist, bad, score };
-    if (bad.length) { unsupported = bad.map(q => '- ' + q); prev = { text, bytes: b }; continue; }
+    const score = dist + bad.length * 1000 + lw.length * 500;
+    if (!best || score < best.score) best = { text, b, dist, bad, score, lint: lw.length };
+    fix = lw.map(x => '- ' + x);
+    if (bad.length || lw.length) { unsupported = bad.map(q => '- ' + q); prev = { text, bytes: b }; continue; }
     if (dist <= Math.round(rng[1] * 0.1) && b <= rng[1] + 15) { best = { text, b, dist }; break; } // 거의 맞으면 다시 쓰지 않음(토큰 아끼기)
     if (!dist) break;
     prev = { text, bytes: b };
