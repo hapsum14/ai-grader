@@ -803,6 +803,9 @@ function restoreView() {
   const k = G.keepView; if (!k || Date.now() - k.at > 3000) return; G.keepView = null;
   window.scrollTo(0, k.y); const vp = $('#vpage'); if (vp && k.vt != null) { vp.scrollTop = k.vt; vp.scrollLeft = k.vl; }
 }
+// 반 종합에서 채점 화면으로 들어가면 '목록'·Esc 는 반 종합으로 돌아간다(다른 화면으로 가면 풀림)
+function listBack(kid) { return G.backTo && G.backTo.startsWith('#/s/') ? G.backTo : '#/k/' + kid; }
+window.addEventListener('hashchange', () => { const h = location.hash; if (h.startsWith('#/s/')) G.backTo = h; else if (!h.startsWith('#/g/')) G.backTo = null; });
 window.addEventListener('hashchange', () => { route(); if (!location.hash.startsWith('#/g/')) window.scrollTo(0, 0); });
 
 function closeSheet() { $$('.sg.sheet').forEach(s => s.classList.remove('sheet')); $$('#mnav button').forEach(b => b.classList.remove('open')); $('#mback').classList.remove('on'); }
@@ -1828,7 +1831,7 @@ function vGrade(kid, no) {
   };
   return `
   <div class="ghead">
-    <a class="btn sm ghost" href="#/k/${cls.id}" title="목록 (Esc)">${ICON.back}목록</a>
+    <a class="btn sm ghost" href="${listBack(cls.id)}" title="${G.backTo ? '반 종합으로 (Esc)' : '목록 (Esc)'}">${ICON.back}${G.backTo ? '반 종합' : '목록'}</a>
     <select class="in" id="stusel">${opts}</select>
     <span class="small muted nowrap">${done}/${cls.size}명 처리</span>
     <span class="sp"></span>
@@ -2588,7 +2591,7 @@ function specialOf(t, s) {
   return xs.find(x => x.score === s.special && BLANK_RE.test(x.label)) || xs.find(x => x.score === s.special) || { label: '특수 상황', score: s.special };
 }
 const isBlankSp = sp => !!sp && BLANK_RE.test(sp.label);
-const spShort = sp => !sp ? '' : BLANK_RE.test(sp.label) ? '백지' : /결석/.test(sp.label) ? '결석' : sp.label.length > 6 ? sp.label.slice(0, 6) + '…' : sp.label;
+const spShort = sp => !sp ? '' : BLANK_RE.test(sp.label) ? '백지' : /장기|결석/.test(sp.label) ? '장기' : sp.label.length > 6 ? sp.label.slice(0, 6) + '…' : sp.label;
 function blankSpOf(ts) { for (const t of ts) { const x = (t.specials || []).find(y => BLANK_RE.test(y.label)); if (x) return x; } return null; }
 // '하나도 충족하지 못한 경우' 점수
 function minScore(t) { return t.mode === 'points' ? 0 : (countScore(t, t.criteria.map(() => false)) || 0); }
@@ -3882,7 +3885,7 @@ document.addEventListener('keydown', e => {
   if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.code === 'Comma' || e.code === 'Period')) { e.preventDefault(); pageStep(e.code === 'Period' ? 1 : -1); return; }
   if (e.key === 'ArrowLeft') ACT.stu({ dataset: { d: -1 } });
   else if (e.key === 'ArrowRight') ACT.stu({ dataset: { d: 1 } });
-  else if (e.key === 'Escape') { if (G.openQ != null) { G.openQ = null; rerender(); } else location.hash = '#/k/' + gctx.kid; }
+  else if (e.key === 'Escape') { if (G.openQ != null) { G.openQ = null; rerender(); } else location.hash = listBack(gctx.kid); }
   else if (/^[1-9]$/.test(e.key)) {
     const box = $(`[data-act="chk"][data-i="${Number(e.key) - 1}"]`);
     if (box) { box.checked = !box.checked; ACT.chk(box); }
