@@ -1837,7 +1837,7 @@ function vGrade(kid, no) {
     <span class="sp"></span>
     <button class="btn sm ghost" data-act="stu" data-d="-1" ${prevNo ? '' : 'disabled'} title="이전 학생 (←)">‹${prevNo ? ` ${prevNo}번` : ''}</button>
     <button class="btn sm ghost" data-act="stu" data-d="1" ${nextNo ? '' : 'disabled'} title="다음 학생 (→)">${nextNo ? `${nextNo}번 ` : ''}›</button>
-    <button class="btn primary" data-act="finish" title="채점 완료 후 다음 (Ctrl+Enter)">${ICON.check}채점 완료</button>
+    <button class="btn primary" data-act="finish" title="채점 완료 후 다음 (Enter)">${ICON.check}채점 완료</button>
   </div>
   <div class="gbody">
     <div class="viewer">
@@ -2974,9 +2974,8 @@ const HELP = [
     <span><span class="kbd">1</span>~<span class="kbd">9</span></span><span>기준 체크</span>
     <span><span class="kbd">Q</span><span class="kbd">W</span><span class="kbd">E</span></span><span>원본·AI 글·정답표</span>
     <span><span class="kbd">M</span></span><span>마우스 자리에 표시</span>
-    <span><span class="kbd">Enter</span></span><span>표시 이유 등록(Shift+Enter 줄바꿈)</span>
     <span><span class="kbd">Esc</span></span><span>표시 닫기 · 목록으로</span>
-    <span><span class="kbd">Ctrl</span><span class="kbd">Enter</span></span><span>완료 후 다음</span>
+    <span><span class="kbd">Enter</span></span><span>채점 완료 후 다음 · 표시 이유 칸에서는 등록(Shift+Enter 줄바꿈)</span>
     <span><span class="kbd">Ctrl</span><span class="kbd">Z</span></span><span>되돌리기</span>
     <span><span class="kbd">/</span></span><span>찾기</span></div>`],
 ];
@@ -3880,6 +3879,8 @@ document.addEventListener('keydown', e => {
   const typing = typingAny && document.activeElement.type !== 'checkbox' && document.activeElement.type !== 'radio';
   if (e.ctrlKey && e.key === 'Enter') { e.preventDefault(); ACT.finish(); return; }
   if (typing) return;
+  // Enter 만 눌러도 채점 완료 후 다음(단추·링크에 초점이 있으면 그 단추를 누르게 둔다)
+  if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.isComposing && !e.repeat && !/BUTTON|^A$/.test(document.activeElement.tagName)) { e.preventDefault(); ACT.finish(); return; }
   if (!e.ctrlKey && !e.metaKey && !e.altKey && ['KeyQ', 'KeyW', 'KeyE'].includes(e.code)) { e.preventDefault(); G.tab = { KeyQ: 'img', KeyW: 'txt', KeyE: 'key' }[e.code]; G.addMark = null; rerender(); return; }
   if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.code === 'KeyM' || e.key === '+' || e.code === 'NumpadAdd')) { e.preventDefault(); markAtMouse(); return; }
   if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.code === 'Comma' || e.code === 'Period')) { e.preventDefault(); pageStep(e.code === 'Period' ? 1 : -1); return; }
