@@ -968,3 +968,5 @@ main#view:has(.ttot)+#appfoot{max-width:calc(1860px - 64px)}
 
 .chip.gone{text-decoration:line-through;opacity:.45;cursor:default}
 .chip.dark.on{background:#1f2937;color:#fff;border-color:#1f2937}
+
+#mbox.ndrop{outline:3px dashed var(--accent);outline-offset:-8px;background:var(--accent-soft)}

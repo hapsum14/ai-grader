@@ -809,6 +809,7 @@ function closeSheet() { $$('.sg.sheet').forEach(s => s.classList.remove('sheet')
 
 /* ================= 모달 ================= */
 function modal(html, wide) {
+  const ov = $('#modal'); ov.ondragover = ov.ondragleave = ov.ondrop = null; // 앞 창이 단 끌어 놓기를 지움
   $('#mbox').className = 'box' + (wide ? ' wide' : '');
   $('#mbox').innerHTML = html;
   $('#modal').classList.remove('hide');
@@ -816,6 +817,7 @@ function modal(html, wide) {
 function closeModal(force) {
   if ($('#modal').dataset.lock && force !== true) return; // 진행 중인 창은 Esc 로 닫지 않는다
   $('#modal').classList.add('hide'); $('#mbox').innerHTML = '';
+  const ov = $('#modal'); ov.ondragover = ov.ondragleave = ov.ondrop = null;
 }
 $('#modal').addEventListener('mousedown', e => { if (e.target.id === 'modal' && !$('#modal').dataset.lock) closeModal(); });
 
@@ -3202,11 +3204,16 @@ function neisModal(cid, cname) {
   };
   modal(`<h2>나이스 점수 파일</h2>
     <p class="small muted" style="margin:0 0 10px">나이스 <b>수행평가 → 파일일괄등록</b>에서 내려받은 엑셀 양식을 올리면, 이 반(${esc(cname)})의 점수를 채워 같은 양식으로 돌려줘요. 나눠서 채점한 수행평가는 더한 점수로, 미응시는 '${esc(awayRuleText(c))}'로 채워요. 양식의 이름은 이 창에서만 쓰고 저장하지 않아요.</p>
-    <div class="row"><button class="btn primary" id="nfbtn">${ICON.up}나이스 양식 올리기</button><span class="small muted" id="nfmsg"></span></div>
+    <div class="row"><button class="btn primary" id="nfbtn">${ICON.up}나이스 양식 올리기</button><span class="small muted" id="nfmsg">또는 이 창에 파일을 끌어 놓으세요</span></div>
     <input type="file" id="nfile" accept=".xlsx" class="hide"><div id="nview"></div>`, true);
   $('#nfbtn').onclick = () => $('#nfile').click();
-  $('#nfile').onchange = async e => {
-    const f = e.target.files[0]; if (!f) return;
+  // 창 어디에나 끌어 놓아도 올라가게
+  const box = $('#mbox'), ov = $('#modal');
+  ov.ondragover = e => { if ([...(e.dataTransfer.types || [])].includes('Files')) { e.preventDefault(); box.classList.add('ndrop'); } };
+  ov.ondragleave = e => { if (!ov.contains(e.relatedTarget)) box.classList.remove('ndrop'); };
+  ov.ondrop = e => { e.preventDefault(); e.stopPropagation(); box.classList.remove('ndrop'); const f = [...e.dataTransfer.files].find(x => /\.xlsx$/i.test(x.name)); if (f) load(f); else toast('나이스에서 받은 .xlsx 파일을 끌어 놓아 주세요.', 3000); };
+  $('#nfile').onchange = e => { const f = e.target.files[0]; if (f) load(f); e.target.value = ''; };
+  const load = async f => {
     try {
       M.buf = await f.arrayBuffer(); M.N = await neisRead(M.buf); M.file = f.name;
       const d = classTotal(c, cname);
