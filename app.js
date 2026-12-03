@@ -1772,7 +1772,10 @@ function vGrade(kid, no) {
     </label>${why}</div>`;
   }).join('');
   const chips = scoreChoices(task).map(v => `<button class="chip ${sc === v && s.special == null ? 'on' : ''}" data-act="setscore" data-v="${v}">${v}</button>`).join('');
-  const specs = (task.specials || []).map(x => `<button class="chip gray ${s.special === x.score ? 'on' : ''}" data-act="special" data-v="${x.score}" title="${esc(x.label)}">${esc(x.label.length > 8 ? x.label.slice(0, 8) + '…' : x.label)} ${x.score}</button>`).join('');
+  const gcourse = findTask(task.id).course, gnow = groupNow(gcourse, task, cls, no), gsp = specialOf(task, s);
+  const specs = (task.specials || []).map(x => gnow.multi
+    ? `<button class="chip gray ${s.special === x.score ? 'on' : ''}" data-act="special" data-v="${x.score}" title="${esc(x.label)} — ${BLANK_RE.test(x.label) ? `모든 부분이 백지·미응시면 ${esc(gnow.name)} 전체 ${x.score}점, 이 부분만이면 '하나도 충족 못함' 점수(${minScore(task)}점)로 더해요` : `${esc(gnow.name)} 전체 점수가 ${x.score}점이 돼요`}">${esc(spShort(x))}${BLANK_RE.test(x.label) ? '' : ` 전체 ${x.score}`}</button>`
+    : `<button class="chip gray ${s.special === x.score ? 'on' : ''}" data-act="special" data-v="${x.score}" title="${esc(x.label)}">${esc(x.label.length > 8 ? x.label.slice(0, 8) + '…' : x.label)} ${x.score}</button>`).join('');
   const b = App.bytes(s.seteuk);
   const bcls = !s.seteuk ? '' : b > rng[1] ? 'over' : b < rng[0] ? 'under' : 'ok';
   const warns = s.seteuk ? lint(s.seteuk) : [];
@@ -1830,10 +1833,11 @@ function vGrade(kid, no) {
     </div>
     <div class="gside">
       <div class="gsec total">
-        <div class="big"><b>${sc == null ? '-' : sc}</b><span>/ ${task.maxScore}점</span></div>
+        <div class="big">${gnow.multi && gsp ? `<b>${esc(spShort(gsp))}</b>` : `<b>${sc == null ? '-' : sc}</b><span>/ ${task.maxScore}점</span>`}</div>
         ${aisc != null ? `<span class="pill ai">AI ${aisc}</span>` : ''}${s.done ? '<span class="pill ok">완료</span>' : ''}
         <span class="sp"></span>
         <span class="seg sm">${['', '미제출', '미응시'].map(v => `<button class="${(s.status || '') === v ? 'on' : ''}" data-act="status" data-v="${v}">${v || '제출'}</button>`).join('')}</span>
+        ${gnow.multi ? `<div class="gline small" title="나이스에 올리는 점수 — ${esc(awayRuleText(gcourse))}">${esc(gnow.name)} 전체 <b>${gnow.score == null ? '-' : gnow.score}</b> / ${gnow.max}점${gnow.how ? ` <span class="muted">· ${esc(gnow.how)}</span>` : ''}</div>` : ''}
       </div>
       <div class="gsec">
         <div class="sec-h">채점 기준<span class="sp"></span>${s.ai ? `<button class="lnk" data-act="why">${G.why ? '근거 접기' : '근거 보기·고치기'}</button>` : ''}</div>
@@ -2546,28 +2550,107 @@ function needSeteuk(task, cls, no) {
   if (st !== 'AI 채점' && st !== '채점 완료') return false;
   return !(s && (s.seteuk || s.special != null || (s.ai && noSeteukBasis(task, s))));
 }
+// ── 나이스 영역 하나 = 수행평가 묶음. 한 수행평가를 활동형·논술형처럼 나눠 채점했으면(splitFrom 이 같음) 다시 더한다
+const nkey = v => String(v || '').replace(/\([^()]*\)\s*$/, '').replace(/[\s·.,_\-]/g, '');
+const tkey = v => String(v || '').replace(/\s/g, '');
+const partName = t => (t.name.match(/\(([^()]*)\)\s*$/) || [])[1] || t.name;
+function groupOf(course, t) {
+  if (!course || !t.splitFrom) return [t];
+  const g = course.tasks.filter(x => x.splitFrom === t.splitFrom);
+  return g.length > 1 ? g : [t];
+}
+function taskGroups(course) {
+  const seen = new Set(), out = [];
+  course.tasks.forEach(t => {
+    if (seen.has(t)) return;
+    const ts = groupOf(course, t); ts.forEach(x => seen.add(x));
+    out.push({ name: ts.length > 1 ? t.splitFrom : t.name, tasks: ts, max: sum(ts.map(x => Number(x.maxScore) || 0)) });
+  });
+  return out;
+}
+// 학생에게 고른 특수 상황 점수가 무엇인지(점수만 저장돼 있으므로 같은 점수의 항목을 찾는다. 백지를 먼저)
+const BLANK_RE = /백지|미참여/;
+function specialOf(t, s) {
+  if (!s || s.special == null) return null;
+  const xs = t.specials || [];
+  return xs.find(x => x.score === s.special && BLANK_RE.test(x.label)) || xs.find(x => x.score === s.special) || { label: '특수 상황', score: s.special };
+}
+const isBlankSp = sp => !!sp && BLANK_RE.test(sp.label);
+const spShort = sp => !sp ? '' : BLANK_RE.test(sp.label) ? '백지' : /결석/.test(sp.label) ? '결석' : sp.label.length > 6 ? sp.label.slice(0, 6) + '…' : sp.label;
+function blankSpOf(ts) { for (const t of ts) { const x = (t.specials || []).find(y => BLANK_RE.test(y.label)); if (x) return x; } return null; }
+// '하나도 충족하지 못한 경우' 점수
+function minScore(t) { return t.mode === 'points' ? 0 : (countScore(t, t.criteria.map(() => false)) || 0); }
+// 미응시 처리 규칙(과목마다): all = 모든 부분이 미응시·백지일 때, part = 한 부분만 미응시·백지일 때 그 부분
+const AWAY_DEF = { all: 'blank', part: 'min' };
+function awayRule(c) { return Object.assign({}, AWAY_DEF, (c && c.awayRule) || {}); }
+function awayRuleText(c) { const r = awayRule(c); return `모두 미응시 → ${r.all === 'blank' ? '백지 제출 점수' : '빈칸'} · 한 부분만 미응시 → ${r.part === 'min' ? "'하나도 충족 못함' 점수" : '0점'}`; }
+// 묶음 점수. xs = 묶음의 부분마다 { t, st, score, s } (이 반에 없는 부분은 null)
+//  ① 백지가 아닌 특수 상황(장기 결석 등) → 그 점수가 수행평가 전체 점수
+//  ② 모든 부분이 미응시·미제출(점수 없음)·백지 → 백지 제출 점수(규칙이 '빈칸'이면 미응시만 빈칸)
+//  ③ 한 부분만 미응시·백지 → 그 부분은 '하나도 충족 못함' 점수(규칙이 '0점'이면 0)로 더함
+function groupScore(c, g, xs) {
+  if (!xs.length || xs.some(x => !x)) return { score: null, how: '' };
+  const rule = awayRule(c), multi = xs.length > 1;
+  const sps = xs.map(x => specialOf(x.t, x.s));
+  const other = sps.find(sp => sp && !isBlankSp(sp));
+  if (other) return { score: other.score, how: multi ? `${other.label} → 전체 ${other.score}점` : '' };
+  const away = xs.map((x, i) => !sps[i] && x.score == null && (x.st === '미응시' || x.st === '미제출'));
+  const blank = sps.map(isBlankSp);
+  if (xs.every((x, i) => away[i] || blank[i])) {
+    if (!multi && blank[0]) return { score: xs[0].score, how: '' };
+    if (blank.some(Boolean) || rule.all === 'blank') {
+      const bs = blankSpOf(g.tasks);
+      const what = away.every(Boolean) ? xs[0].st : away.some(Boolean) ? '백지·미응시' : '백지';
+      if (bs) return { score: bs.score, how: `${multi ? '모두 ' : ''}${what} → ${bs.label} ${bs.score}점`, auto: true };
+      return { score: null, how: `${what}인데 백지 제출 점수가 없음(수행평가 설정의 특수 상황 점수)` };
+    }
+    return { score: null, how: '' };
+  }
+  if (xs.some((x, i) => x.score == null && !away[i] && !blank[i])) return { score: null, how: '' };
+  if (!multi) return { score: Number(xs[0].score), how: '' };
+  let total = 0; const hows = [];
+  xs.forEach((x, i) => {
+    if (away[i] || blank[i]) { const v = rule.part === 'min' ? minScore(x.t) : 0; total += v; hows.push(`${partName(x.t)} ${blank[i] ? '백지' : x.st} → ${v}점`); }
+    else total += Number(x.score);
+  });
+  return { score: Math.round(total * 100) / 100, how: hows.join(', '), auto: hows.length > 0 };
+}
+// 같은 묶음의 다른 부분(같은 이름의 반, 같은 번호)까지 모아 묶음 점수를 낸다(채점 화면에서 씀)
+function groupNow(course, task, cls, no) {
+  const ts = groupOf(course, task);
+  const xs = ts.map(t => {
+    const k = t === task ? cls : t.classes.find(k => tkey(k.name) === tkey(cls.name));
+    if (!k || no > k.size) return null;
+    const s = k.students[no] || {};
+    return { t, st: statusOf(k, no), score: scoreOf(t, s), s };
+  });
+  return Object.assign({ name: ts.length > 1 ? task.splitFrom : task.name, max: sum(ts.map(x => Number(x.maxScore) || 0)), multi: ts.length > 1 }, groupScore(course, { tasks: ts }, xs));
+}
+function skipNos(c, cname) { return ((c.skipNos || {})[tkey(cname)] || []).map(Number); }
 // 한 반의 모든 수행평가를 번호로 모은다. 합계는 모든 수행평가에 점수가 있을 때만(일부만 더한 점수를 합계로 보이지 않게)
 function classTotal(c, cname) {
-  const key = v => String(v || '').replace(/\s/g, '');
+  const key = tkey;
   const pairs = [], missing = [], dup = [];
   c.tasks.forEach(t => {
     const ks = t.classes.filter(k => key(k.name) === key(cname));
     if (!ks.length) missing.push(t.name); else { pairs.push({ t, k: ks[0] }); if (ks.length > 1) dup.push(t.name); }
   });
+  const gmeta = taskGroups(c).map(g => ({ name: g.name, max: g.max, tasks: g.tasks, multi: g.tasks.length > 1, idx: g.tasks.map(t => pairs.findIndex(p => p.t === t)) }));
   const size = pairs.length ? Math.max(...pairs.map(x => x.k.size)) : 0;
+  const skip = new Set(skipNos(c, cname)), ghost = [];
   const sumUp = { grade: 0, seteuk: 0, confirm: 0, stale: 0, noScore: 0, over: 0 };
   const rows = [];
   for (let no = 1; no <= size; no++) {
-    const notes = [];
-    const cells = pairs.map(({ t, k }) => {
-      if (no > k.size) return { st: '명단에 없음', score: null, seteuk: '', s: {} };
+    const notes = [], awayNote = {};
+    const cells = pairs.map(({ t, k }, i) => {
+      if (no > k.size) return { t, st: '명단에 없음', score: null, seteuk: '', s: {} };
       const s = k.students[no] || {}, st = statusOf(k, no), away = st === '미응시' || st === '미제출';
       // 점수는 채점 화면에 보이는 그대로. 미제출·미응시라도 점수가 입력돼 있으면 채점된 것으로 보고 더한다
       const score = scoreOf(t, s);
       const text = oneLine(s.seteuk);
       if (st === '채점 전') { notes.push(`${t.name}: 채점 전`); sumUp.grade++; }
       else if (away) {
-        if (score == null) { notes.push(`${t.name}: ${st}(점수 없음)`); if (text) notes.push(`${t.name}: ${st}인데 세특이 있음`); }
+        if (score == null) { awayNote[i] = `${t.name}: ${st}(점수 없음)`; if (text) notes.push(`${t.name}: ${st}인데 세특이 있음`); }
         // 답안이 없어졌는데 예전 AI 점수만 남은 경우(선생님이 정한 점수가 아님)는 확인하도록 알린다
         else if (s.ai && !s.done && s.special == null && s.override == null) { notes.push(`${t.name}: ${st}인데 AI 채점 점수가 있음(확인 전)`); sumUp.confirm++; }
       }
@@ -2577,18 +2660,37 @@ function classTotal(c, cname) {
         if (needSeteuk(t, k, no)) { notes.push(`${t.name}: 세특 없음`); sumUp.seteuk++; }
         if (text && s.seteukStale) { notes.push(`${t.name}: 판단이 바뀌어 세특을 다시 써야 함`); sumUp.stale++; }
       }
-      return { st, score, seteuk: text, s };
+      return { t, st, score, seteuk: text, s };
+    });
+    // 모든 수행평가가 미응시·미제출이고 점수·세특이 없으면 없는 번호일 수 있다
+    const empty = cells.length && cells.every(x => x.score == null && !x.seteuk && (x.st === '미응시' || x.st === '미제출' || x.st === '명단에 없음'));
+    if (skip.has(no)) continue;
+    if (empty) ghost.push(no);
+    const gs = gmeta.map(g => {
+      const r = groupScore(c, g, g.idx.map(i => i < 0 ? null : cells[i]));
+      if (r.score == null) g.idx.forEach(i => { if (awayNote[i]) notes.push(awayNote[i]); });
+      if (r.how) notes.push(`${g.name}: ${r.how}`);
+      return r;
     });
     missing.forEach(n => notes.push(`${n}: 이 반 답안 없음`));
-    const full = !missing.length && cells.length && cells.every(x => x.score != null);
-    const total = full ? Math.round(sum(cells.map(x => Number(x.score))) * 100) / 100 : null;
+    const full = !missing.length && gs.length && gs.every(x => x.score != null);
+    const total = full ? Math.round(sum(gs.map(x => Number(x.score))) * 100) / 100 : null;
     const text = cells.map(x => x.seteuk).filter(Boolean).join(' '), bytes = App.bytes(text);
     if (bytes > SET_MAX) { notes.push(`세특이 ${SET_MAX.toLocaleString()}B를 넘음`); sumUp.over++; }
-    rows.push({ no, cells, total, text, bytes, notes });
+    rows.push({ no, cells, gs, total, text, bytes, notes });
   }
   const todo = missing.length || dup.length || sumUp.grade || sumUp.seteuk || sumUp.noScore || !pairs.length;
   const check = sumUp.confirm || sumUp.stale || sumUp.over;
-  return { pairs, missing, dup, rows, max: sum(c.tasks.map(t => Number(t.maxScore) || 0)), n: sumUp, state: todo ? 'todo' : check ? 'check' : 'ok' };
+  return { pairs, gmeta, missing, dup, rows, skipped: [...skip].sort((a, b) => a - b), ghost, max: sum(c.tasks.map(t => Number(t.maxScore) || 0)), n: sumUp, state: todo ? 'todo' : check ? 'check' : 'ok' };
+}
+// 표·엑셀의 열 차례: 나눈 수행평가는 부분 열들 + '계' 열, 하나뿐이면 한 열
+function totCols(d) {
+  const out = [];
+  d.gmeta.forEach((g, j) => {
+    if (g.multi) { g.idx.forEach(i => { if (i >= 0) out.push({ k: 'p', i, j }); }); out.push({ k: 'g', j }); }
+    else out.push({ k: 's', i: g.idx[0], j });
+  });
+  return out;
 }
 // 남은 일을 짧게
 function totalLeft(d) {
@@ -2604,24 +2706,44 @@ function vSeteuk(cid, cname) {
   crumb([[c.name, '#/c/' + c.id], [cname + ' 종합']]);
   const d = classTotal(c, cname), left = totalLeft(d);
   if (!d.pairs.length) return '<div class="card empty">이 반의 답안이 아직 없어요.</div>';
-  const cell = (r, x, i) => {
-    if (r.no > d.pairs[i].k.size) return '<span class="faint">-</span>';
-    const away = x.st === '미제출' || x.st === '미응시';
-    return `<a class="tlink" href="#/g/${d.pairs[i].k.id}/${r.no}" title="${esc(d.pairs[i].t.name)} — 채점 화면 열기">${x.score != null ? esc(x.score) + (away ? `<small>${esc(x.st)}</small>` : '') : `<span class="faint small">${esc(x.st === 'AI 채점' || x.st === '채점 완료' ? '점수 없음' : x.st)}</span>`}</a>`;
+  const cols = totCols(d);
+  const link = (r, i, inner) => `<a class="tlink" href="#/g/${d.pairs[i].k.id}/${r.no}" title="${esc(d.pairs[i].t.name)} — 채점 화면 열기">${inner}</a>`;
+  const cell = (r, col) => {
+    const g = r.gs[col.j];
+    if (col.k === 'g') return `<span title="${esc(g.how || '부분 점수의 합')}">${g.score != null ? `<b>${esc(g.score)}</b>${g.auto ? '<small>규칙</small>' : ''}` : '<span class="faint">-</span>'}</span>`;
+    if (col.i < 0) return '<span class="faint">-</span>';
+    if (r.no > d.pairs[col.i].k.size) return '<span class="faint">-</span>';
+    const x = r.cells[col.i], away = x.st === '미제출' || x.st === '미응시', sp = specialOf(x.t, x.s);
+    if (col.k === 'p') {
+      if (isBlankSp(sp)) return link(r, col.i, '백지');
+      return link(r, col.i, x.score != null ? esc(x.score) + (away ? `<small>${esc(x.st)}</small>` : '') : `<span class="faint small">${esc(x.st === 'AI 채점' || x.st === '채점 완료' ? '점수 없음' : x.st)}</span>`);
+    }
+    // 하나뿐인 수행평가: 규칙으로 정한 점수(미응시 → 백지 점수)까지 보인다
+    if (g.score != null) return link(r, col.i, esc(g.score) + (g.auto ? `<small>${esc(x.st)} → 백지</small>` : away ? `<small>${esc(x.st)}</small>` : ''));
+    return link(r, col.i, `<span class="faint small">${esc(x.st === 'AI 채점' || x.st === '채점 완료' ? '점수 없음' : x.st)}</span>`);
   };
-  const rows = d.rows.map(r => `<tr><td class="c"><b>${r.no}</b></td>${r.cells.map((x, i) => `<td class="c">${cell(r, x, i)}</td>`).join('')}
+  const rows = d.rows.map(r => `<tr><td class="c"><b>${r.no}</b></td>${cols.map(col => `<td class="c${col.k === 'g' ? ' tgrp' : ''}">${cell(r, col)}</td>`).join('')}
       <td class="c tsum">${r.total == null ? '<span class="faint">-</span>' : r.total}</td>
       <td>${r.text ? `<div class="ttxt${G.totOpen && G.totOpen.has(cid + cname + r.no) ? ' open' : ''}" data-act="totmore" data-k="${esc(cid + cname + r.no)}" title="누르면 펼치고 접어요">${esc(r.text)}</div>` : '<span class="faint">-</span>'}</td>
       <td class="tnote">${r.bytes ? `<span class="pill ${r.bytes > SET_MAX ? 'bad' : 'ok'}">${r.bytes.toLocaleString()}B</span>` : ''}${r.notes.map(x => `<div>${esc(x)}</div>`).join('')}</td></tr>`).join('');
-  const n = d.pairs.length;
+  const n = cols.length;
+  const head = col => {
+    const g = d.gmeta[col.j];
+    if (col.k === 'g') return `<th class="c tgrp" title="${esc(g.name)} — 나이스에 올리는 점수"><span class="tname">${esc(g.name)}</span><small>계 ${g.max}점</small></th>`;
+    const t = col.i >= 0 ? d.pairs[col.i].t : g.tasks[0];
+    return `<th class="c" title="${esc(t.name)}"><span class="tname">${esc(col.k === 'p' ? partName(t) : t.name)}</span><small>${t.maxScore}점</small></th>`;
+  };
+  const ghost = d.ghost.length ? `<div class="card note" style="margin-bottom:12px"><b>${d.ghost.join(', ')}번</b>은 모든 수행평가가 미응시·미제출이에요. 없는 번호(전출 등)면 빼 두세요. <button class="btn sm" data-act="skipadd" data-id="${c.id}" data-n="${esc(cname)}" data-v="${d.ghost.join(',')}">명단에서 빼기</button></div>` : '';
   return `<div class="row between" style="margin-bottom:14px"><div><div class="title">${esc(cname)} 종합 ${totalBadge(d)}</div>
     <div class="sub">${esc(c.name)} · 수행평가 ${d.pairs.length}/${c.tasks.length}개 · 만점 합계 ${d.max}점 · 세특은 수행평가 순서대로 이어 붙여요(한도 ${SET_MAX.toLocaleString()}B)</div></div>
-    <div class="row"><button class="btn" data-act="totall">${G.totAll ? '세특 모두 접기' : '세특 모두 펼치기'}</button><button class="btn primary" data-act="xlsxall" data-id="${c.id}" data-n="${esc(cname)}">${ICON.down}${d.state === 'todo' ? '지금까지 결과 엑셀' : '종합 엑셀 내보내기'}</button></div></div>
-    ${left.length ? `<div class="card note" style="margin-bottom:12px"><b>${d.state === 'todo' ? '아직 남은 일' : '내보내기 전에 확인할 것'}</b> — ${left.map(esc).join(' · ')}</div>` : ''}
+    <div class="row"><button class="btn" data-act="totall">${G.totAll ? '세특 모두 접기' : '세특 모두 펼치기'}</button><button class="btn" data-act="seteukx" data-id="${c.id}" data-n="${esc(cname)}" title="번호·세특·바이트만">${ICON.down}세특 엑셀</button><button class="btn" data-act="neis" data-id="${c.id}" data-n="${esc(cname)}" title="나이스 파일일괄등록 양식에 점수를 채워요">${ICON.down}나이스 점수 파일</button><button class="btn primary" data-act="xlsxall" data-id="${c.id}" data-n="${esc(cname)}">${ICON.down}${d.state === 'todo' ? '지금까지 결과 엑셀' : '종합 엑셀'}</button></div></div>
+    ${left.length ? `<div class="card note" style="margin-bottom:12px"><b>${d.state === 'todo' ? '아직 남은 일' : '내보내기 전에 확인할 것'}</b> — ${left.map(esc).join(' · ')}</div>` : ''}${ghost}
+    <div class="trule small muted"><span>미응시 처리: ${esc(awayRuleText(c))}</span><button class="lnk" data-act="awayrule" data-id="${c.id}">바꾸기</button>
+      <span>· 뺀 번호: ${d.skipped.length ? esc(d.skipped.join(', ')) : '없음'}</span><button class="lnk" data-act="skipedit" data-id="${c.id}" data-n="${esc(cname)}">고치기</button></div>
     <div class="card totwrap"><table class="tb ttot${G.totAll ? ' all' : ''}" style="min-width:${48 + 84 * n + 64 + 190 + 300}px">
       <colgroup><col style="width:48px">${'<col style="width:84px">'.repeat(n)}<col style="width:64px"><col><col style="width:190px"></colgroup>
-      <thead><tr><th class="c">번호</th>${d.pairs.map(x => `<th class="c" title="${esc(x.t.name)}"><span class="tname">${esc(x.t.name)}</span><small>${x.t.maxScore}점</small></th>`).join('')}<th class="c">합계<small>${d.max}점</small></th><th>세특(이어 붙임)</th><th>바이트·확인할 점</th></tr></thead><tbody>${rows}</tbody></table></div>
-    <p class="small muted" style="margin-top:8px">합계는 모든 수행평가에 점수가 있는 학생만 나와요. 미제출·미응시여도 점수가 입력돼 있으면 합계에 들어가고, 점수가 없으면 칸을 눌러 채점 화면에서 정하세요.</p>`;
+      <thead><tr><th class="c">번호</th>${cols.map(head).join('')}<th class="c">합계<small>${d.max}점</small></th><th>세특(이어 붙임)</th><th>바이트·확인할 점</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <p class="small muted" style="margin-top:8px">나눠서 채점한 수행평가는 '계' 열이 나이스에 올리는 점수예요. 합계는 모든 수행평가에 점수가 있는 학생만 나와요. 점수가 없으면 칸을 눌러 채점 화면에서 정하세요.</p>`;
 }
 
 /* ================= 설정 ================= */
@@ -2875,17 +2997,32 @@ function xlsxClass(kid) {
 }
 function xlsxAll(cid, cname) {
   const c = findCourse(cid), d = classTotal(c, cname); if (!d.pairs.length) { toast('이 반의 답안이 아직 없어요.'); return; }
-  const wb = XLSX.utils.book_new(), n = d.pairs.length, col = XLSX.utils.encode_col;
-  const show = x => x.score != null ? Number(x.score) : x.st === 'AI 채점' || x.st === '채점 완료' ? '점수 없음' : x.st;
-  // ① 종합: 수행평가별 점수 + 합계 + 이어 붙인 세특
-  const head = ['번호', ...d.pairs.map(x => `${x.t.name} (${x.t.maxScore}점)`), `합계 (${d.max}점)`, '세특', '세특 바이트', '확인할 점'];
-  const ws = XLSX.utils.aoa_to_sheet([head, ...d.rows.map(r => [r.no, ...r.cells.map(show), r.total == null ? '' : r.total, r.text, r.bytes, r.notes.join(' / ')])]);
-  // 합계는 수식으로(점수를 고치면 함께 바뀜). 점수가 하나라도 비면 빈칸
-  if (!d.missing.length) d.rows.forEach((r, i) => {
-    const R = i + 2, rg = `B${R}:${col(n)}${R}`;
-    ws[`${col(n + 1)}${R}`] = { t: r.total == null ? 's' : 'n', v: r.total == null ? '' : r.total, f: `IF(COUNT(${rg})=${n},SUM(${rg}),"")` };
+  const wb = XLSX.utils.book_new(), col = XLSX.utils.encode_col;
+  const show = x => isBlankSp(specialOf(x.t, x.s)) ? '백지' : x.score != null ? Number(x.score) : x.st === 'AI 채점' || x.st === '채점 완료' ? '점수 없음' : x.st;
+  // ① 종합: 수행평가별 점수 + (나눈 것은 부분 열과 '계' 열) + 합계 + 이어 붙인 세특
+  const cols = totCols(d), n = cols.length;
+  const head = ['번호', ...cols.map(k => { const g = d.gmeta[k.j]; if (k.k === 'g') return `${g.name} 계 (${g.max}점)`; const t = k.i >= 0 ? d.pairs[k.i].t : g.tasks[0]; return `${t.name} (${t.maxScore}점)`; }), `합계 (${d.max}점)`, '세특', '세특 바이트', '확인할 점'];
+  const val = (r, k) => {
+    const g = r.gs[k.j];
+    if (k.k === 'p') { if (k.i < 0) return ''; const x = r.cells[k.i], sp = specialOf(x.t, x.s); return sp ? spShort(sp) : show(x); }
+    if (k.k === 's') return g.score != null ? Number(g.score) : k.i >= 0 ? show(r.cells[k.i]) : '';
+    return g.score != null ? Number(g.score) : '';
+  };
+  const ws = XLSX.utils.aoa_to_sheet([head, ...d.rows.map(r => [r.no, ...cols.map(k => val(r, k)), r.total == null ? '' : r.total, r.text, r.bytes, r.notes.join(' / ')])]);
+  // '계'는 부분 점수가 모두 숫자이고 규칙을 쓰지 않았으면 더하기 수식, 아니면 규칙으로 정한 값
+  // 합계는 수식으로(점수를 고치면 함께 바뀜). 묶음 점수가 하나라도 비면 빈칸
+  const gcol = []; cols.forEach((k, x) => { if (k.k !== 'p') gcol.push(col(x + 1)); });
+  d.rows.forEach((r, i) => {
+    const R = i + 2;
+    cols.forEach((k, x) => {
+      if (k.k !== 'g') return;
+      const g = r.gs[k.j], ps = [];
+      cols.forEach((q, y) => { if (q.k === 'p' && q.j === k.j) ps.push(y); });
+      if (g.score != null && !g.auto && ps.every(y => typeof val(r, cols[y]) === 'number')) ws[`${col(x + 1)}${R}`] = { t: 'n', v: g.score, f: ps.map(y => `${col(y + 1)}${R}`).join('+') };
+    });
+    if (!d.missing.length) { const rg = gcol.map(L => `${L}${R}`).join(','); ws[`${col(n + 1)}${R}`] = { t: r.total == null ? 's' : 'n', v: r.total == null ? '' : r.total, f: `IF(COUNT(${rg})=${gcol.length},SUM(${rg}),"")` }; }
   });
-  ws['!cols'] = head.map((h, i) => ({ wch: i === 0 ? 6 : i <= n ? Math.min(26, Math.max(12, h.length * 1.6)) : i === n + 1 ? 13 : i === n + 2 ? 100 : i === n + 3 ? 11 : 50 }));
+  ws['!cols'] = head.map((h, i) => ({ wch: i === 0 ? 6 : i <= n ? Math.min(26, Math.max(12, h.length * 1.4)) : i === n + 1 ? 13 : i === n + 2 ? 100 : i === n + 3 ? 11 : 50 }));
   ws['!autofilter'] = { ref: `A1:${col(head.length - 1)}${d.rows.length + 1}` };
   XLSX.utils.book_append_sheet(wb, ws, '종합');
   // ② 채점 기준별: 수행평가마다 기준 충족(O/X) 또는 항목 배점
@@ -2913,6 +3050,184 @@ function xlsxAll(cid, cname) {
   XLSX.writeFile(wb, fname(`${c.name}_${cname}_종합.xlsx`));
   const left = totalLeft(d);
   toast(left.length ? `엑셀로 내보냈어요. 확인할 것: ${left.join(' · ')}` : '모든 수행평가의 점수와 세특을 엑셀로 내보냈어요.', left.length ? 6000 : 3000);
+}
+
+// 세특만(번호·세특·바이트). names = { 번호: { ban, name } } 를 주면 반·이름도
+function xlsxSeteuk(cid, cname, names) {
+  const c = findCourse(cid), d = classTotal(c, cname); if (!d.pairs.length) { toast('이 반의 답안이 아직 없어요.'); return; }
+  const wn = !!names;
+  const head = [...(wn ? ['반', '번호', '성명', '웹앱 번호'] : ['번호']), '세특', '바이트', '확인할 점'];
+  const rows = (wn ? names.list : d.rows.map(r => ({ no: r.no }))).map(x => {
+    const r = d.rows.find(y => y.no === x.no);
+    const note = !r ? '웹앱에 이 번호가 없음' : !r.text ? '세특 없음' : r.bytes > SET_MAX ? `${SET_MAX.toLocaleString()}B 넘음` : '';
+    return [...(wn ? [x.ban, x.num, x.name, r ? r.no : ''] : [x.no]), r ? r.text : '', r && r.text ? r.bytes : '', note];
+  });
+  const ws = XLSX.utils.aoa_to_sheet([head, ...rows]);
+  ws['!cols'] = head.map(h => ({ wch: h === '세특' ? 110 : h === '확인할 점' ? 22 : h === '성명' ? 10 : 7 }));
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, '세특');
+  XLSX.writeFile(wb, fname(`${c.name}_${cname}_세특.xlsx`));
+}
+// ── 나이스 [수행평가 파일일괄등록] 양식: 1행 영역 이름, 2행 '만점(25)', 3행 '점수', 4행부터 과목·반·번호·성명·점수(모두 글자)
+const XNS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+const refCol = r => r.replace(/\d+/g, ''), refRow = r => Number(r.replace(/\D+/g, ''));
+const colNum = L => [...L].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
+async function neisRead(buf) {
+  const zip = await JSZip.loadAsync(buf, { createFolders: false });
+  const wbx = new DOMParser().parseFromString(await zip.file('xl/workbook.xml').async('string'), 'application/xml');
+  const first = wbx.getElementsByTagNameNS(XNS, 'sheet')[0];
+  const rid = first && (first.getAttribute('r:id') || first.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id'));
+  let path = 'xl/worksheets/sheet1.xml';
+  const rels = zip.file('xl/_rels/workbook.xml.rels');
+  if (rels && rid) { const rx = new DOMParser().parseFromString(await rels.async('string'), 'application/xml'); const r = [...rx.getElementsByTagName('Relationship')].find(x => x.getAttribute('Id') === rid); if (r) { const tg = r.getAttribute('Target').replace(/^\/?xl\//, '').replace(/^\//, ''); path = 'xl/' + tg; } }
+  if (!zip.file(path)) throw new Error('엑셀 안에서 시트를 찾지 못했어요.');
+  const ssf = zip.file('xl/sharedStrings.xml'), ss = [];
+  if (ssf) { const sx = new DOMParser().parseFromString(await ssf.async('string'), 'application/xml'); [...sx.getElementsByTagNameNS(XNS, 'si')].forEach(si => ss.push([...si.getElementsByTagNameNS(XNS, 't')].map(t => t.textContent).join(''))); }
+  const doc = new DOMParser().parseFromString(await zip.file(path).async('string'), 'application/xml');
+  const cells = {};
+  [...doc.getElementsByTagNameNS(XNS, 'c')].forEach(c => {
+    const t = c.getAttribute('t'), v = c.getElementsByTagNameNS(XNS, 'v')[0];
+    const txt = t === 'inlineStr' ? [...c.getElementsByTagNameNS(XNS, 't')].map(x => x.textContent).join('') : t === 's' ? (ss[Number(v && v.textContent)] || '') : v ? v.textContent : '';
+    cells[c.getAttribute('r')] = String(txt).trim();
+  });
+  // 머리: '과목'·'반'·'번호'·'성명' 이 있는 행
+  let hr = 0; for (let r = 1; r <= 10 && !hr; r++) if (Object.keys(cells).some(k => refRow(k) === r && /^성명$|^이름$/.test(cells[k]))) hr = r;
+  if (!hr) throw new Error("'성명' 칸이 있는 머리 행을 찾지 못했어요. 나이스에서 받은 양식이 맞는지 확인해 주세요.");
+  const hcol = re => { const k = Object.keys(cells).find(k => refRow(k) === hr && re.test(cells[k])); return k ? refCol(k) : null; };
+  const cBan = hcol(/^반$/), cNo = hcol(/^번호$/), cName = hcol(/^성명$|^이름$/), cSub = hcol(/^과목/);
+  const fixed = new Set([cBan, cNo, cName, cSub].filter(Boolean));
+  const areas = Object.keys(cells).filter(k => refRow(k) === hr && cells[k] && !fixed.has(refCol(k))).map(k => {
+    const L = refCol(k), mx = cells[L + (hr + 1)] || '';
+    return { col: L, name: cells[k], max: Number((mx.match(/[\d.]+/) || [])[0]) || null };
+  }).sort((a, b) => colNum(a.col) - colNum(b.col));
+  let r0 = hr + 1; while (r0 < hr + 6 && !/^\d+$/.test(cells[(cNo || 'C') + r0] || '')) r0++;
+  const list = [];
+  const last = Math.max(...Object.keys(cells).map(refRow));
+  for (let r = r0; r <= last; r++) {
+    const num = cells[(cNo || 'C') + r] || '';
+    if (!/^\d+$/.test(num)) continue;
+    list.push({ row: r, ban: cells[(cBan || 'B') + r] || '', num: Number(num), name: cells[(cName || 'D') + r] || '', sub: cSub ? cells[cSub + r] || '' : '' });
+  }
+  if (!areas.length || !list.length) throw new Error('영역(수행평가) 열이나 학생 행을 찾지 못했어요.');
+  return { zip, path, doc, areas, list, hr, cName: cName || 'D' };
+}
+function neisFill(N, vals) {
+  const doc = N.doc, rowsEl = new Map([...doc.getElementsByTagNameNS(XNS, 'row')].map(r => [Number(r.getAttribute('r')), r]));
+  const ns = doc.documentElement.namespaceURI || XNS;
+  const styleOf = L => { for (const x of N.list) { const c = [...(rowsEl.get(x.row) || { getElementsByTagNameNS: () => [] }).getElementsByTagNameNS(XNS, 'c')].find(c => c.getAttribute('r') === L + x.row); if (c && c.getAttribute('s')) return c.getAttribute('s'); } return null; };
+  const st = {};
+  Object.entries(vals).forEach(([ref, text]) => {
+    const R = refRow(ref), L = refCol(ref);
+    let row = rowsEl.get(R);
+    if (!row) return;
+    let c = [...row.getElementsByTagNameNS(XNS, 'c')].find(x => x.getAttribute('r') === ref);
+    if (!c) {
+      c = doc.createElementNS(ns, 'c'); c.setAttribute('r', ref);
+      if (!(L in st)) st[L] = styleOf(L);
+      // 점수 칸 서식이 없으면(빈 양식) 같은 행의 성명 칸 서식(테두리)을 빌린다
+      const sty = st[L] || (() => { const nm = [...row.getElementsByTagNameNS(XNS, 'c')].find(x => refCol(x.getAttribute('r')) === N.cName); return nm && nm.getAttribute('s'); })();
+      if (sty) c.setAttribute('s', sty);
+      const after = [...row.getElementsByTagNameNS(XNS, 'c')].find(x => colNum(refCol(x.getAttribute('r'))) > colNum(L));
+      row.insertBefore(c, after || null);
+    }
+    while (c.firstChild) c.removeChild(c.firstChild);
+    if (text === '' || text == null) { c.removeAttribute('t'); return; }
+    c.setAttribute('t', 'inlineStr');
+    const is = doc.createElementNS(ns, 'is'), t = doc.createElementNS(ns, 't'); t.textContent = String(text); is.appendChild(t); c.appendChild(is);
+  });
+  let xml = new XMLSerializer().serializeToString(doc);
+  if (!/^<\?xml/.test(xml)) xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + xml;
+  N.zip.file(N.path, xml);
+  return N.zip.generateAsync({ type: 'blob', compression: 'DEFLATE', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+}
+function blobSave(blob, name) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = fname(name);
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+function neisModal(cid, cname) {
+  const c = findCourse(cid); if (!c) return;
+  const M = { N: null, file: '', map: {}, mode: 'no' };
+  const draw = () => {
+    const box = $('#nview'); if (!box) return;
+    if (!M.N) { box.innerHTML = ''; return; }
+    const d = classTotal(c, cname), byNo = new Map(d.rows.map(r => [r.no, r]));
+    const N = M.N, gs = d.gmeta;
+    const appNo = (x, i) => M.mode === 'no' ? x.num : i + 1;
+    const used = new Set(N.list.map(appNo));
+    const extra = d.rows.filter(r => !used.has(r.no)).map(r => r.no);
+    let empty = 0, warn = 0;
+    const tr = N.list.map((x, i) => {
+      const r = byNo.get(appNo(x, i)), notes = [];
+      if (!r) notes.push(d.skipped.includes(appNo(x, i)) ? '웹앱에서 뺀 번호' : '웹앱에 없는 번호');
+      const tds = N.areas.map(a => {
+        const j = M.map[a.col]; if (j == null || j < 0) return '<td class="c faint">-</td>';
+        const g = r && r.gs[j];
+        if (!g || g.score == null) { empty++; return '<td class="c"><span class="pill bad">빈칸</span></td>'; }
+        if (g.how) notes.push(`${gs[j].name}: ${g.how}`);
+        return `<td class="c">${esc(g.score)}</td>`;
+      }).join('');
+      if (notes.length) warn++;
+      return `<tr><td class="c">${esc(x.ban)}</td><td class="c">${x.num}</td><td>${esc(x.name)}</td><td class="c faint">${r ? r.no : '-'}</td>${tds}<td class="small muted">${notes.map(esc).join('<br>')}</td></tr>`;
+    }).join('');
+    const opts = a => `<select class="in" data-nmap="${a.col}"><option value="-1">(채우지 않음)</option>${gs.map((g, j) => `<option value="${j}" ${M.map[a.col] === j ? 'selected' : ''}>${esc(g.name)} (${g.max}점)</option>`).join('')}</select>`;
+    const maxWarn = N.areas.filter(a => M.map[a.col] >= 0 && a.max != null && gs[M.map[a.col]] && Number(gs[M.map[a.col]].max) !== a.max).map(a => `${a.name}: 나이스 만점 ${a.max} ≠ 웹앱 ${gs[M.map[a.col]].max}`);
+    box.innerHTML = `<div class="row" style="gap:8px;margin:10px 0 6px"><span class="small">학생 맞추기</span><span class="seg sm">${[['no', '번호로'], ['order', '순서로']].map(([v, l]) => `<button class="${M.mode === v ? 'on' : ''}" data-nmode="${v}">${l}</button>`).join('')}</span>
+        <span class="small muted">${M.mode === 'no' ? '양식의 번호 = 웹앱 번호' : '양식의 몇 번째 학생 = 웹앱 번호(여러 반이 섞인 강의실)'}</span></div>
+      ${maxWarn.length ? `<div class="note" style="margin:6px 0">${maxWarn.map(esc).join('<br>')}</div>` : ''}
+      ${extra.length ? `<div class="note" style="margin:6px 0">웹앱에만 있는 번호(나이스 명단에 없어 빼요): ${extra.join(', ')}</div>` : ''}
+      <div class="totwrap" style="max-height:52vh;overflow:auto;border:1px solid var(--line);border-radius:10px"><table class="tb ntab"><thead><tr><th>반</th><th>번호</th><th>성명</th><th title="이 학생에게 쓴 웹앱 번호">웹앱</th>${N.areas.map(a => `<th class="c"><div>${esc(a.name)}</div><small class="faint">만점 ${a.max ?? '?'}</small>${opts(a)}</th>`).join('')}<th>확인할 점</th></tr></thead><tbody>${tr}</tbody></table></div>
+      <div class="row between" style="margin-top:12px"><span class="small muted">${N.list.length}명 · 빈칸 ${empty}칸 · 확인할 점 ${warn}명</span>
+        <div class="row"><button class="btn" id="nset">${ICON.down}세특 엑셀(이름 포함)</button><button class="btn primary" id="ngo">${ICON.down}점수 채운 양식 받기</button></div></div>`;
+    $$('[data-nmap]', box).forEach(s => s.onchange = () => { M.map[s.dataset.nmap] = Number(s.value); draw(); });
+    $$('[data-nmode]', box).forEach(b => b.onclick = () => { M.mode = b.dataset.nmode; draw(); });
+    $('#nset').onclick = () => xlsxSeteuk(cid, cname, { list: N.list.map((x, i) => Object.assign({}, x, { no: appNo(x, i) })) });
+    $('#ngo').onclick = async () => {
+      if (empty && !confirm(`점수가 없는 칸이 ${empty}개 있어요. 그 칸은 비워 둔 채로 만들까요?`)) return;
+      const vals = {};
+      N.list.forEach((x, i) => { const r = byNo.get(appNo(x, i)); N.areas.forEach(a => { const j = M.map[a.col]; if (j == null || j < 0) return; const g = r && r.gs[j]; vals[a.col + x.row] = g && g.score != null ? String(g.score) : ''; }); });
+      const blob = await neisFill(M.N, vals);
+      blobSave(blob, M.file.replace(/\.xlsx$/i, '') + '_점수.xlsx');
+      toast('나이스 양식에 점수를 채웠어요. 나이스 [파일일괄등록]에 그대로 올리세요.', 4000);
+      M.N = await neisRead(M.buf); // 다시 만들 수 있게 새로 읽어 둔다
+    };
+  };
+  modal(`<h2>나이스 점수 파일</h2>
+    <p class="small muted" style="margin:0 0 10px">나이스 <b>수행평가 → 파일일괄등록</b>에서 내려받은 엑셀 양식을 올리면, 이 반(${esc(cname)})의 점수를 채워 같은 양식으로 돌려줘요. 나눠서 채점한 수행평가는 더한 점수로, 미응시는 '${esc(awayRuleText(c))}'로 채워요. 양식의 이름은 이 창에서만 쓰고 저장하지 않아요.</p>
+    <div class="row"><button class="btn primary" id="nfbtn">${ICON.up}나이스 양식 올리기</button><span class="small muted" id="nfmsg"></span></div>
+    <input type="file" id="nfile" accept=".xlsx" class="hide"><div id="nview"></div>`, true);
+  $('#nfbtn').onclick = () => $('#nfile').click();
+  $('#nfile').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      M.buf = await f.arrayBuffer(); M.N = await neisRead(M.buf); M.file = f.name;
+      const d = classTotal(c, cname);
+      M.map = {}; M.N.areas.forEach(a => { const k = nkey(a.name); let j = d.gmeta.findIndex(g => nkey(g.name) === k); if (j < 0) j = d.gmeta.findIndex(g => nkey(g.name).includes(k) || k.includes(nkey(g.name))); M.map[a.col] = j; });
+      M.mode = new Set(M.N.list.map(x => x.ban)).size > 1 ? 'order' : 'no';
+      $('#nfmsg').textContent = `${f.name} · ${M.N.list.length}명 · 영역 ${M.N.areas.length}개`;
+      draw();
+    } catch (err) { $('#nfmsg').textContent = ''; toast(err.message || String(err), 5000); }
+  };
+}
+function awayRuleModal(cid) {
+  const c = findCourse(cid); if (!c) return; const r = awayRule(c);
+  modal(`<h2>미응시 처리</h2>
+    <p class="small muted" style="margin:0 0 12px">반 종합·엑셀·나이스 파일에서 점수가 없는 미응시·미제출 학생을 어떻게 셀지 정해요(${esc(c.name)} 전체). 채점 화면에서 점수를 직접 넣은 학생은 그 점수를 써요.</p>
+    <label class="f">모든 부분이 미응시(또는 백지)일 때</label>
+    <span class="seg" id="ar-all">${[['blank', '백지 제출 점수'], ['none', '빈칸(직접 정함)']].map(([v, l]) => `<button data-v="${v}" class="${r.all === v ? 'on' : ''}">${l}</button>`).join('')}</span>
+    <label class="f" style="margin-top:12px">활동형·논술형처럼 나눈 것 중 한 부분만 미응시(또는 백지)일 때 그 부분</label>
+    <span class="seg" id="ar-part">${[['min', "'하나도 충족 못함' 점수"], ['zero', '0점']].map(([v, l]) => `<button data-v="${v}" class="${r.part === v ? 'on' : ''}">${l}</button>`).join('')}</span>
+    <p class="small muted" style="margin-top:12px">백지 제출 점수는 그 수행평가의 특수 상황 점수(이름에 '백지'가 든 것)를 써요. 장기 결석처럼 다른 특수 상황 점수를 고르면 수행평가 전체 점수가 그 점수가 돼요.</p>
+    <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn primary" id="ar-ok">닫기</button></div>`);
+  ['all', 'part'].forEach(k => $$(`#ar-${k} button`).forEach(b => b.onclick = () => { c.awayRule = Object.assign(awayRule(c), { [k]: b.dataset.v }); save(); $$(`#ar-${k} button`).forEach(x => x.classList.toggle('on', x === b)); }));
+  $('#ar-ok').onclick = () => { closeModal(); rerender(); };
+}
+function skipModal(cid, cname) {
+  const c = findCourse(cid); if (!c) return;
+  modal(`<h2>명단에서 뺄 번호</h2>
+    <p class="small muted" style="margin:0 0 10px">${esc(cname)}에 없는 번호(결번·전출 등)를 쉼표로 적어요. 반 종합·엑셀·나이스 파일에서 빠져요. 채점 자료는 지우지 않아요.</p>
+    <input class="in" id="skin" value="${esc(skipNos(c, cname).join(', '))}" placeholder="예: 15, 22">
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn primary" id="skok">저장</button></div>`);
+  const ok = () => { const v = [...new Set(($('#skin').value.match(/\d+/g) || []).map(Number))].sort((a, b) => a - b); c.skipNos = c.skipNos || {}; c.skipNos[tkey(cname)] = v; save(); closeModal(); rerender(); };
+  $('#skok').onclick = ok; $('#skin').onkeydown = e => { if (e.key === 'Enter') ok(); }; $('#skin').focus();
 }
 
 /* ================= 동작 ================= */
@@ -3310,6 +3625,16 @@ const ACT = {
     toast(`${el.dataset.v} 기준 — 다음 AI 채점부터 적용`, 2500);
   },
   xlsxall(el) { xlsxAll(el.dataset.id, el.dataset.n); },
+  seteukx(el) { xlsxSeteuk(el.dataset.id, el.dataset.n); },
+  neis(el) { neisModal(el.dataset.id, el.dataset.n); },
+  awayrule(el) { awayRuleModal(el.dataset.id); },
+  skipedit(el) { skipModal(el.dataset.id, el.dataset.n); },
+  skipadd(el) {
+    const c = findCourse(el.dataset.id); if (!c) return;
+    c.skipNos = c.skipNos || {}; const k = tkey(el.dataset.n);
+    c.skipNos[k] = [...new Set([...(c.skipNos[k] || []), ...el.dataset.v.split(',').map(Number)])].sort((a, b) => a - b);
+    save(); rerender(); toast(`${el.dataset.v}번을 명단에서 뺐어요. '뺀 번호 고치기'로 되돌릴 수 있어요.`, 3500);
+  },
   // ---- 채점 화면
   vtab(el) { G.tab = el.dataset.t; rerender(); },
   gotoq(el, e) {
