@@ -1676,12 +1676,22 @@ function openQPop(s, i) {
   p.innerHTML = `<div class="row" style="gap:6px;flex-wrap:nowrap"><input class="in qno" value="${esc(q.no)}" title="문항 번호"><span class="small">번</span>
       <span class="seg sm">${['O', '△', 'X'].map(m => `<button data-m="${m}" class="${q.mark === m ? 'on' : ''}">${QM[m]}</button>`).join('')}</span><span class="sp"></span>
       <button class="ibtn" data-q="del" title="표시 지우기">${ic('trash')}</button><button class="ibtn" data-q="close" title="닫기">✕</button></div>
-    <textarea class="in" rows="2" placeholder="이유 (예: 답안 미기재)">${esc(q.reason)}</textarea>`;
+    <textarea class="in" rows="2" placeholder="이유 (예: 답안 미기재) — Enter 등록 · Shift+Enter 줄바꿈">${esc(q.reason)}</textarea>`;
   const touch = () => { s.qmarksEdited = true; save(); };
   p.onclick = e => e.stopPropagation();
   p.onpointerdown = e => e.stopPropagation();
   $('.qno', p).oninput = e => { q.no = e.target.value.trim(); touch(); };
   $('textarea', p).oninput = e => { q.reason = e.target.value; touch(); };
+  let entered = false;
+  const commit = () => { if (entered) return; entered = true; const t = $('textarea', p); q.reason = t.value.replace(/\n+$/, ''); touch(); G.openQ = null; rerender(); toast(`${q.no}번 표시를 등록했어요.`, 1500); };
+  $('textarea', p).onkeydown = e => {
+    if (e.key !== 'Enter' || e.shiftKey) return;
+    e.preventDefault(); e.stopPropagation();
+    if (e.isComposing || e.keyCode === 229) return; // 한글 조합 중: 글자가 들어간 뒤(손을 뗄 때) 등록
+    commit();
+  };
+  $('textarea', p).onkeyup = e => { if (e.key === 'Enter' && !e.shiftKey) commit(); };
+  $('.qno', p).onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); commit(); } };
   $$('[data-m]', p).forEach(b => b.onclick = () => { q.mark = b.dataset.m; touch(); G.openQ = i; rerender(); });
   $('[data-q="del"]', p).onclick = () => { s.qmarks.splice(i, 1); touch(); G.openQ = null; rerender(); };
   $('[data-q="close"]', p).onclick = () => { G.openQ = null; rerender(); };
@@ -1693,7 +1703,8 @@ function vGrade(kid, no) {
   task._subject = course.name;
   const stF = F.status ? ` · ${F.status}만` : '';
   scope([[course.name, '#/c/' + course.id], [task.name, '#/t/' + task.id], [cls.name + stF, '#/k/' + cls.id], [no + '번']]);
-  if (!gctx || gctx.kid !== kid || gctx.no !== no) { G.page = 0; G.rot = 0; G.openQ = null; G.addMark = null; }
+  if (!gctx || gctx.kid !== kid || gctx.no !== no) { G.page = G.goLast ? 999 : 0; G.rot = 0; G.openQ = null; G.addMark = null; }
+  G.goLast = false;
   try { localStorage.setItem('aigrader-last', JSON.stringify({ kid, no })); } catch (e) {}
   const prevNo = navStep(task, cls, no, -1), nextNo = navStep(task, cls, no, 1);
   gctx = { kid, no, task, cls };
@@ -1730,11 +1741,12 @@ function vGrade(kid, no) {
   else {
     G.page = Math.min(G.page, sub.pages.length - 1);
     left = qstripHTML(s) + `<div class="vbar">
-        <button data-act="pg" data-d="-1">‹</button>${sub.pages.map((_, j) => `<button class="${j === G.page ? 'on' : ''}" data-act="pgset" data-i="${j}">${j + 1}</button>`).join('')}<button data-act="pg" data-d="1">›</button>
+        <button data-act="pg" data-d="-1" title="이전 쪽 ( < )">‹</button>${sub.pages.map((_, j) => `<button class="${j === G.page ? 'on' : ''}" data-act="pgset" data-i="${j}">${j + 1}</button>`).join('')}<button data-act="pg" data-d="1" title="다음 쪽 ( > ) — 마지막 쪽에서 누르면 다음 학생">›</button>
         <span style="opacity:.4">|</span><button data-act="rot" title="돌리기">⟳</button>
         <button data-act="zoom" data-d="0" title="화면에 맞춤">${Math.round(G.zoom * 100)}%</button><button data-act="zoom" data-d="0.15" title="크게">＋</button><button data-act="zoom" data-d="-0.15" title="작게">－</button>
         <span style="opacity:.4">|</span><button data-act="qadd" class="${G.addMark != null ? 'on' : ''}" title="문항 표시 더하기 (M) — 마우스를 답안지 위에 두고 M 을 누르면 그 자리에 바로 표시">${ic('plus')}표시</button>
         <button data-act="maskview" class="${G.showMask ? 'on' : ''}" title="AI 로 보내는 모습(이름 가림)">${ic('eye')}</button>
+        <span style="opacity:.4">|</span><button data-act="keyhelp" title="단축키 보기 (?)">⌨ 단축키</button>
       </div>
       <div class="vpage" id="vpage"><div style="position:relative;display:inline-block" id="vwrap"><img id="vimg" alt="" draggable="false" style="width:${G.zoom * 100}%;transform:rotate(${G.rot}deg)"></div></div>`;
   }
@@ -2821,9 +2833,12 @@ const HELP = [
     <li><b>↻</b> 돌리기 · <b>⋯</b> 파일 바꾸기·지우기</li></ul>`],
   ['keys', '단축키', `<div class="kgrid">
     <span><span class="kbd">←</span><span class="kbd">→</span></span><span>이전·다음 학생</span>
+    <span><span class="kbd">&lt;</span><span class="kbd">&gt;</span></span><span>이전·다음 쪽(끝 쪽이면 학생 이동)</span>
     <span><span class="kbd">1</span>~<span class="kbd">9</span></span><span>기준 체크</span>
     <span><span class="kbd">Q</span><span class="kbd">W</span><span class="kbd">E</span></span><span>원본·AI 글·정답표</span>
     <span><span class="kbd">M</span></span><span>마우스 자리에 표시</span>
+    <span><span class="kbd">Enter</span></span><span>표시 이유 등록(Shift+Enter 줄바꿈)</span>
+    <span><span class="kbd">Esc</span></span><span>표시 닫기 · 목록으로</span>
     <span><span class="kbd">Ctrl</span><span class="kbd">Enter</span></span><span>완료 후 다음</span>
     <span><span class="kbd">Ctrl</span><span class="kbd">Z</span></span><span>되돌리기</span>
     <span><span class="kbd">/</span></span><span>찾기</span></div>`],
@@ -2982,6 +2997,7 @@ const ACT = {
   },
   settings: settingsModal,
   help(el) { helpModal(el && el.dataset && el.dataset.sec); },
+  keyhelp() { helpModal('keys'); },
   theme() {
     const r = document.documentElement; const dark = r.dataset.theme ? r.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
     r.dataset.theme = dark ? 'light' : 'dark'; try { localStorage.setItem('aigrader-theme', r.dataset.theme); } catch (e) {}
@@ -3513,15 +3529,26 @@ document.addEventListener('keydown', e => {
   if (typing) return;
   if (!e.ctrlKey && !e.metaKey && !e.altKey && ['KeyQ', 'KeyW', 'KeyE'].includes(e.code)) { e.preventDefault(); G.tab = { KeyQ: 'img', KeyW: 'txt', KeyE: 'key' }[e.code]; G.addMark = null; rerender(); return; }
   if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.code === 'KeyM' || e.key === '+' || e.code === 'NumpadAdd')) { e.preventDefault(); markAtMouse(); return; }
+  if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.code === 'Comma' || e.code === 'Period')) { e.preventDefault(); pageStep(e.code === 'Period' ? 1 : -1); return; }
   if (e.key === 'ArrowLeft') ACT.stu({ dataset: { d: -1 } });
   else if (e.key === 'ArrowRight') ACT.stu({ dataset: { d: 1 } });
-  else if (e.key === 'Escape') location.hash = '#/k/' + gctx.kid;
+  else if (e.key === 'Escape') { if (G.openQ != null) { G.openQ = null; rerender(); } else location.hash = '#/k/' + gctx.kid; }
   else if (/^[1-9]$/.test(e.key)) {
     const box = $(`[data-act="chk"][data-i="${Number(e.key) - 1}"]`);
     if (box) { box.checked = !box.checked; ACT.chk(box); }
   }
 });
 
+// < > : 이 학생의 쪽을 하나씩, 첫·마지막 쪽을 넘으면 이전·다음 학생으로
+function pageStep(d) {
+  const sub = subOf(gctx.cls, gctx.no), n = sub ? sub.pages.length : 1;
+  if (G.tab !== 'img') { G.tab = 'img'; }
+  const p = G.page + d;
+  if (sub && p >= 0 && p < n) { G.page = p; G.openQ = null; G.addMark = null; rerender(); return; }
+  const nx = navStep(gctx.task, gctx.cls, gctx.no, d);
+  if (!nx) { toast(d > 0 ? '마지막 학생의 마지막 쪽이에요.' : '첫 학생의 첫 쪽이에요.', 1500); return; }
+  G.goLast = d < 0; location.hash = `#/g/${gctx.kid}/${nx}`;
+}
 // 마우스가 답안지 위에 있으면 그 자리에 바로 표시, 아니면 '표시' 모드(누른 곳에 표시)
 function markAtMouse() {
   if (G.tab !== 'img' || G.rot || !G.mouse) { ACT.qadd(); return; }
