@@ -218,7 +218,13 @@ function stu(cls, no) {
   return cls.students[no] || (cls.students[no] = { status: '', checks: [], pts: [], touched: false, override: null, special: null, ai: null, feedback: '', memo: '', seteuk: '', done: false });
 }
 function subOf(cls, no) { return cls.subs.find(s => s.no === no); }
+// 반(수행평가마다 따로인 객체)이 속한 과목
+const CLS_COURSE = new WeakMap();
+function courseOfCls(cls) { let c = CLS_COURSE.get(cls); if (c && S.courses.includes(c)) return c; c = findClass(cls.id).course; if (c) CLS_COURSE.set(cls, c); return c; }
+// 전출·결번처럼 아예 없는 번호(그 과목의 같은 이름 반 모두에 적용)
+function isGone(cls, no) { const c = courseOfCls(cls); return !!c && skipNos(c, cls.name).includes(no); }
 function statusOf(cls, no) {
+  if (isGone(cls, no)) return '없음';
   const s = cls.students[no] || {};
   if (s.status === '미응시') return '미응시';
   if (s.status === '미제출' || !subOf(cls, no)) return '미제출';
@@ -227,8 +233,8 @@ function statusOf(cls, no) {
   return '채점 전';
 }
 function pillOf(st) {
-  const k = { '채점 완료': 'ok', 'AI 채점': 'ai', '채점 전': '', '미제출': 'gray', '미응시': 'gray' }[st];
-  return `<span class="pill ${k}">${esc(st === 'AI 채점' ? '확인 필요' : st)}</span>`;
+  const k = { '채점 완료': 'ok', 'AI 채점': 'ai', '채점 전': '', '미제출': 'gray', '미응시': 'gray', '없음': 'gray' }[st];
+  return `<span class="pill ${k}">${esc(st === 'AI 채점' ? '확인 필요' : st === '없음' ? '없는 번호' : st)}</span>`;
 }
 function scaleScore(task, n) {
   const sc = [...(task.scale || [])].sort((a, b) => b.count - a.count);
@@ -288,7 +294,7 @@ function rebuildSubs(cls, renumber) {
     if (!cur || cls.starts.includes(i)) { cur = { pages: [] }; groups.push(cur); }
     cur.pages.push(i);
   });
-  const absent = no => cls.students[no] && cls.students[no].status === '미응시';
+  const absent = no => (cls.students[no] && cls.students[no].status === '미응시') || isGone(cls, no);
   const used = new Set();
   const old = cls.subs.map(x => ({ no: x.no, fixed: !!x.fixed, first: x.pids[0], set: new Set(x.pids) }));
   const take = (g, o) => { g.no = o.no; g.fixed = o.fixed; used.add(o.no); o.taken = true; };
@@ -438,7 +444,7 @@ function setStuPages(cls, g, n) {
   const starts = cls.starts.filter(i => i < first).concat([first]);
   for (let k = pos + n; k < live.length; k += per) starts.push(live[k]);
   const before = cls.subs.filter(x => x.pages[0] < first).map(x => ({ pid: cls.pages[x.pages[0]].id, no: x.no, fixed: !!x.fixed }));
-  const absent = no => cls.students[no] && cls.students[no].status === '미응시';
+  const absent = no => (cls.students[no] && cls.students[no].status === '미응시') || isGone(cls, no);
   const used = new Set(before.map(b => b.no).concat([g.no]));
   cls.starts = starts;
   const groups = []; let cur = null;
@@ -596,6 +602,7 @@ const STATUS = [
   ['', '전체', 'list'], ['채점 전', '채점 전', 'todo'], ['AI 채점', '확인 필요', 'bot'],
   ['채점 완료', '채점 완료', 'check'], ['미제출', '미제출', 'minus'], ['미응시', '미응시', 'x'],
 ];
+const AWAY_ST = st => st === '미제출' || st === '미응시' || st === '없음';
 const IC = {
   logo: '<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
   book: '<path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 19V5M8 7h7"/>',
@@ -640,7 +647,7 @@ function curCtx() {
   return { kind: 'home' };
 }
 function classCounts(cls) {
-  const n = { '': cls.size, '채점 전': 0, 'AI 채점': 0, '채점 완료': 0, '미제출': 0, '미응시': 0 };
+  const n = { '': cls.size, '채점 전': 0, 'AI 채점': 0, '채점 완료': 0, '미제출': 0, '미응시': 0, '없음': 0 };
   for (let i = 1; i <= cls.size; i++) n[statusOf(cls, i)]++;
   return n;
 }
@@ -673,7 +680,7 @@ function mergeSameCourses() {
   }
   return n;
 }
-function doneCount(cls) { const n = classCounts(cls); return n['채점 완료'] + n['미제출'] + n['미응시']; }
+function doneCount(cls) { const n = classCounts(cls); return n['채점 완료'] + n['미제출'] + n['미응시'] + n['없음']; }
 function courseMeta(c) {
   const y = String(c.year || '').replace(/학년도/g, '').trim(), g = String(c.grade || '').replace(/학년/g, '').trim(), m = String(c.semester || '').replace(/학기/g, '').trim();
   return [y && y + '학년도', g && g + '학년', m && m + '학기'].filter(Boolean).join(' ');
@@ -849,7 +856,7 @@ function vHome() {
 // 수행평가 카드: 반마다 진행 막대(완료 초록 · 확인 필요 주황)
 function taskCard(t) {
   const ks = t.classes.map(k => {
-    const n = classCounts(k), d = n['채점 완료'] + n['미제출'] + n['미응시'];
+    const n = classCounts(k), d = n['채점 완료'] + n['미제출'] + n['미응시'] + n['없음'];
     return `<a class="kl" href="#/k/${k.id}"><span class="kn">${esc(k.name)}</span>
       <span class="mbar"><i class="d" style="width:${d / k.size * 100}%"></i><i class="a" style="width:${n['AI 채점'] / k.size * 100}%"></i></span>
       <span class="kc">${d}/${k.size}</span>${n['AI 채점'] ? `<span class="pill ai" title="AI 가 채점, 선생님 확인 필요">확인 ${n['AI 채점']}</span>` : ''}</a>`;
@@ -1226,8 +1233,9 @@ function vPages(kid) {
   crumb([[course.name, '#/c/' + course.id], [task.name], [cls.name, '#/k/' + cls.id], ['답안 나누기']]);
   const startNo = {}; cls.subs.forEach(s => startNo[s.pages[0]] = s);
   const nos = Array.from({ length: cls.size }, (_, i) => i + 1);
-  const absent = nos.filter(n => (cls.students[n] || {}).status === '미응시');
-  const missing = nos.filter(n => !subOf(cls, n) && !absent.includes(n));
+  const gone = nos.filter(n => isGone(cls, n));
+  const absent = nos.filter(n => (cls.students[n] || {}).status === '미응시' && !gone.includes(n));
+  const missing = nos.filter(n => !subOf(cls, n) && !absent.includes(n) && !gone.includes(n));
   const over = cls.subs.filter(s => s.no > cls.size);
   const firstLive = cls.pages.findIndex(p => !p.skip);
   const sel = G.psel = (G.psel && G.psel.kid === cls.id) ? G.psel : Object.assign(new Set(), { kid: cls.id });
@@ -1293,8 +1301,10 @@ function vPages(kid) {
       <span class="small faint">전체</span><button class="btn sm" data-act="protall" data-d="270">↺ 왼쪽</button><button class="btn sm" data-act="protall" data-d="90">↻ 오른쪽</button><button class="btn sm" data-act="protall" data-d="180">180°</button>
       <span class="small faint">한 쪽만은 쪽의 ↻, 여러 쪽은 골라서 돌려요</span>
     </div>
-    <label class="f" style="margin-top:14px">미응시 번호 <span class="faint">— 누르면 그 번호를 건너뛰어요</span></label>
-    <div class="row" style="gap:6px">${nos.map(n => `<button class="chip ${absent.includes(n) ? 'gray on' : 'gray'}" data-act="togabsent" data-no="${n}">${n}</button>`).join('')}</div>
+    <label class="f" style="margin-top:14px">미응시 번호 <span class="faint">— 그 학생은 있지만 이 수행평가를 안 봤어요. 누르면 답안 번호에서 건너뛰고 미응시 규칙대로 점수가 나가요</span></label>
+    <div class="row" style="gap:6px">${nos.map(n => gone.includes(n) ? `<button class="chip gray gone" disabled title="없는 번호">${n}</button>` : `<button class="chip ${absent.includes(n) ? 'gray on' : 'gray'}" data-act="togabsent" data-no="${n}">${n}</button>`).join('')}</div>
+    <label class="f" style="margin-top:14px">없는 번호 <span class="faint">— 전출·결번. 이 과목의 모든 수행평가(${esc(cls.name)})에서 빠지고 점수·엑셀·나이스 파일에도 나오지 않아요</span></label>
+    <div class="row" style="gap:6px">${nos.map(n => `<button class="chip ${gone.includes(n) ? 'dark on' : 'gray'}" data-act="toggone" data-no="${n}">${n}</button>`).join('')}</div>
     ${missing.length ? `<p class="note" style="margin-top:12px">답안 없는 번호: ${missing.join(', ')} (미제출로 처리)</p>` : ''}
     ${over.length ? `<p class="note" style="margin-top:12px">답안이 학생 수보다 많아요(${over.map(s => s.no + '번').join(', ')}). 쪽 수나 빼야 할 쪽을 확인하세요.</p>` : ''}
     ${!cls.masks.length ? `<p class="note blue" style="margin-top:12px">AI 로 보내기 전에 <b>이름 칸 가리기</b>를 해 주세요.</p>` : ''}
@@ -1482,7 +1492,7 @@ function vClass(kid) {
   scope([[course.name, '#/c/' + course.id], [task.name, '#/t/' + task.id], [cls.name]]);
   if (typeof Sync !== 'undefined') Sync.prefetch(cls);
   const n = classCounts(cls);
-  const done = n['채점 완료'] + n['미제출'] + n['미응시'];
+  const done = n['채점 완료'] + n['미제출'] + n['미응시'] + n['없음'];
   const scores = []; let nSet = 0, canSet = 0;
   for (let i = 1; i <= cls.size; i++) {
     const s = cls.students[i]; const st = statusOf(cls, i);
@@ -1557,7 +1567,7 @@ function selBarHTML(cls) {
     <button class="btn sm" data-act="selseteuk" data-id="${cls.id}">${ICON.wand}세특 다시 쓰기</button>
     <button class="btn sm ghost" data-act="selnone" data-id="${cls.id}">풀기</button>`;
 }
-function selVisible(cls) { return $$('.list .item.stu').map(r => Number(r.dataset.no)).filter(no => { const st = statusOf(cls, no); return st !== '미제출' && st !== '미응시'; }); }
+function selVisible(cls) { return $$('.list .item.stu').map(r => Number(r.dataset.no)).filter(no => !AWAY_ST(statusOf(cls, no))); }
 function selPaint(cls) {
   const set = G.sel && G.sel.kid === cls.id ? G.sel.set : new Set();
   $$('.list .item.stu').forEach(r => r.classList.toggle('sel', set.has(Number(r.dataset.no))));
@@ -1709,14 +1719,14 @@ function vGrade(kid, no) {
   const prevNo = navStep(task, cls, no, -1), nextNo = navStep(task, cls, no, 1);
   gctx = { kid, no, task, cls };
   const s = stu(cls, no); const sub = subOf(cls, no); const st = statusOf(cls, no);
-  const done = Array.from({ length: cls.size }, (_, i) => i + 1).filter(i => { const x = statusOf(cls, i); return x === '채점 완료' || x === '미응시' || x === '미제출'; }).length;
+  const done = Array.from({ length: cls.size }, (_, i) => i + 1).filter(i => { const x = statusOf(cls, i); return x === '채점 완료' || AWAY_ST(x); }).length;
   const opts = Array.from({ length: cls.size }, (_, i) => i + 1).map(i => `<option value="${i}" ${i === no ? 'selected' : ''}>${i}번 (${statusOf(cls, i)})</option>`).join('');
   const sc = scoreOf(task, s), aisc = aiScoreOf(task, s);
   const rng = rangeFor(task);
 
   // 왼쪽: 제출물
   let left;
-  if (!sub) left = `<div class="vpage"><div class="tr">${st === '미응시' ? '미응시로 표시된 학생입니다.' : '이 번호에 배정된 답안이 없습니다. <a href="#/k/' + cls.id + '/pages">답안 나누기</a>에서 확인하세요.'}</div></div>`;
+  if (!sub) left = `<div class="vpage"><div class="tr">${st === '없음' ? '전출·결번으로 뺀 번호예요.' : st === '미응시' ? '미응시로 표시된 학생입니다.' : '이 번호에 배정된 답안이 없습니다. <a href="#/k/' + cls.id + '/pages">답안 나누기</a>에서 확인하세요.'}</div></div>`;
   else if (G.tab === 'key') {
     const k = keyFor(task, cls, no);
     const TYL = { student: '학생 조건에 따라', open: '열린 답' };
@@ -2733,13 +2743,13 @@ function vSeteuk(cid, cname) {
     const t = col.i >= 0 ? d.pairs[col.i].t : g.tasks[0];
     return `<th class="c" title="${esc(t.name)}"><span class="tname">${esc(col.k === 'p' ? partName(t) : t.name)}</span><small>${t.maxScore}점</small></th>`;
   };
-  const ghost = d.ghost.length ? `<div class="card note" style="margin-bottom:12px"><b>${d.ghost.join(', ')}번</b>은 모든 수행평가가 미응시·미제출이에요. 없는 번호(전출 등)면 빼 두세요. <button class="btn sm" data-act="skipadd" data-id="${c.id}" data-n="${esc(cname)}" data-v="${d.ghost.join(',')}">명단에서 빼기</button></div>` : '';
+  const ghost = d.ghost.length ? `<div class="card note" style="margin-bottom:12px"><b>${d.ghost.join(', ')}번</b>은 모든 수행평가가 미응시·미제출이에요. 전출·결번이면 빼 주세요(그대로 두면 백지 점수가 나가요). <button class="btn sm" data-act="skipadd" data-id="${c.id}" data-n="${esc(cname)}" data-v="${d.ghost.join(',')}">명단에서 빼기</button></div>` : '';
   return `<div class="row between" style="margin-bottom:14px"><div><div class="title">${esc(cname)} 종합 ${totalBadge(d)}</div>
     <div class="sub">${esc(c.name)} · 수행평가 ${d.pairs.length}/${c.tasks.length}개 · 만점 합계 ${d.max}점 · 세특은 수행평가 순서대로 이어 붙여요(한도 ${SET_MAX.toLocaleString()}B)</div></div>
     <div class="row"><button class="btn" data-act="totall">${G.totAll ? '세특 모두 접기' : '세특 모두 펼치기'}</button><button class="btn" data-act="seteukx" data-id="${c.id}" data-n="${esc(cname)}" title="번호·세특·바이트만">${ICON.down}세특 엑셀</button><button class="btn" data-act="neis" data-id="${c.id}" data-n="${esc(cname)}" title="나이스 파일일괄등록 양식에 점수를 채워요">${ICON.down}나이스 점수 파일</button><button class="btn primary" data-act="xlsxall" data-id="${c.id}" data-n="${esc(cname)}">${ICON.down}${d.state === 'todo' ? '지금까지 결과 엑셀' : '종합 엑셀'}</button></div></div>
     ${left.length ? `<div class="card note" style="margin-bottom:12px"><b>${d.state === 'todo' ? '아직 남은 일' : '내보내기 전에 확인할 것'}</b> — ${left.map(esc).join(' · ')}</div>` : ''}${ghost}
     <div class="trule small muted"><span>미응시 처리: ${esc(awayRuleText(c))}</span><button class="lnk" data-act="awayrule" data-id="${c.id}">바꾸기</button>
-      <span>· 뺀 번호: ${d.skipped.length ? esc(d.skipped.join(', ')) : '없음'}</span><button class="lnk" data-act="skipedit" data-id="${c.id}" data-n="${esc(cname)}">고치기</button></div>
+      <span>· 없는 번호(전출·결번): ${d.skipped.length ? esc(d.skipped.join(', ')) : '없음'}</span><button class="lnk" data-act="skipedit" data-id="${c.id}" data-n="${esc(cname)}">고치기</button></div>
     <div class="card totwrap"><table class="tb ttot${G.totAll ? ' all' : ''}" style="min-width:${48 + 84 * n + 64 + 190 + 300}px">
       <colgroup><col style="width:48px">${'<col style="width:84px">'.repeat(n)}<col style="width:64px"><col><col style="width:190px"></colgroup>
       <thead><tr><th class="c">번호</th>${cols.map(head).join('')}<th class="c">합계<small>${d.max}점</small></th><th>세특(이어 붙임)</th><th>바이트·확인할 점</th></tr></thead><tbody>${rows}</tbody></table></div>
@@ -3222,7 +3232,7 @@ function awayRuleModal(cid) {
 }
 function skipModal(cid, cname) {
   const c = findCourse(cid); if (!c) return;
-  modal(`<h2>명단에서 뺄 번호</h2>
+  modal(`<h2>없는 번호(전출·결번)</h2>
     <p class="small muted" style="margin:0 0 10px">${esc(cname)}에 없는 번호(결번·전출 등)를 쉼표로 적어요. 반 종합·엑셀·나이스 파일에서 빠져요. 채점 자료는 지우지 않아요.</p>
     <input class="in" id="skin" value="${esc(skipNos(c, cname).join(', '))}" placeholder="예: 15, 22">
     <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn primary" id="skok">저장</button></div>`);
@@ -3293,7 +3303,7 @@ const ACT = {
   selall(el) {
     const { cls } = findClass(el.dataset.id);
     if (!G.sel || G.sel.kid !== cls.id) G.sel = { kid: cls.id, set: new Set(), last: null };
-    $$('.list .item.stu').forEach(r => { const no = Number(r.dataset.no); const st = statusOf(cls, no); if (st !== '미제출' && st !== '미응시') G.sel.set.add(no); });
+    $$('.list .item.stu').forEach(r => { const no = Number(r.dataset.no); if (!AWAY_ST(statusOf(cls, no))) G.sel.set.add(no); });
     selPaint(cls);
   },
   selnone(el) { const { cls } = findClass(el.dataset.id); G.sel = null; selPaint(cls); },
@@ -3455,6 +3465,14 @@ const ACT = {
     toast(`${pi + 1}쪽을 ${no}번에서 떼어 ${mine ? mine.no + '번으로 ' : ''}따로 뒀어요. 다른 학생에 붙이려면 →N번·이어붙이기, 채점에서 빼려면 '제외'.`, 4500);
   },
   togskip(el) { const { cls } = gPages(); snap(`${Number(el.dataset.i) + 1}쪽 ${cls.pages[Number(el.dataset.i)].skip ? '되살리기' : '빼기'}`); const p = cls.pages[Number(el.dataset.i)]; p.skip = !p.skip; rebuildSubs(cls); save(); rerender(); },
+  toggone(el) {
+    const { cls } = gPages(); const no = Number(el.dataset.no), c = courseOfCls(cls); if (!c) return;
+    c.skipNos = c.skipNos || {}; const k = tkey(cls.name), cur = new Set(skipNos(c, cls.name));
+    if (cur.has(no)) cur.delete(no); else { cur.add(no); const s = cls.students[no]; if (s && s.status === '미응시') s.status = ''; cls.subs.forEach(x => { if (x.no === no) x.fixed = false; }); }
+    c.skipNos[k] = [...cur].sort((a, b) => a - b);
+    rebuildSubs(cls, true); save(); rerender();
+    toast(cur.has(no) ? `${no}번을 없는 번호로 뺐어요(이 과목의 모든 수행평가).` : `${no}번을 다시 넣었어요.`, 2500);
+  },
   togabsent(el) {
     const { cls } = gPages(); const no = Number(el.dataset.no); const s = stu(cls, no);
     s.status = s.status === '미응시' ? '' : '미응시';
@@ -3544,7 +3562,7 @@ const ACT = {
   // AI 채점 다시: 학생을 골라서(채점 완료한 학생은 점수 그대로, AI 판단만 새로)
   regrade(el) {
     const { task, cls } = findClass(el.dataset.id);
-    const nos = []; for (let no = 1; no <= cls.size; no++) { const st = statusOf(cls, no); if (st !== '미제출' && st !== '미응시') nos.push(no); }
+    const nos = []; for (let no = 1; no <= cls.size; no++) { if (!AWAY_ST(statusOf(cls, no))) nos.push(no); }
     if (!nos.length) { toast('채점할 답안이 없어요.'); return; }
     const sel = new Set(el.pre ? nos.filter(no => el.pre.includes(no)) : nos.filter(no => statusOf(cls, no) !== '채점 완료'));
     const tag = no => ({ '채점 완료': '완료', 'AI 채점': '확인', '채점 전': '전' }[statusOf(cls, no)] || '') + (cls.students[no] && !cls.students[no].seteuk ? '·세특 없음' : '');
