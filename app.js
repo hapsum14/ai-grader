@@ -2695,11 +2695,11 @@ function classTotal(c, cname) {
   const check = sumUp.confirm || sumUp.stale || sumUp.over;
   return { pairs, gmeta, missing, dup, rows, skipped: [...skip].sort((a, b) => a - b), ghost, max: sum(c.tasks.map(t => Number(t.maxScore) || 0)), n: sumUp, state: todo ? 'todo' : check ? 'check' : 'ok' };
 }
-// 표·엑셀의 열 차례: 나눈 수행평가는 부분 열들 + '계' 열, 하나뿐이면 한 열
+// 표·엑셀의 열 차례: 나눈 수행평가는 '계'(수행평가 이름) 열이 먼저, 그 뒤에 부분 열들. 하나뿐이면 한 열
 function totCols(d) {
   const out = [];
   d.gmeta.forEach((g, j) => {
-    if (g.multi) { g.idx.forEach(i => { if (i >= 0) out.push({ k: 'p', i, j }); }); out.push({ k: 'g', j }); }
+    if (g.multi) { out.push({ k: 'g', j }); g.idx.forEach(i => { if (i >= 0) out.push({ k: 'p', i, j }); }); }
     else out.push({ k: 's', i: g.idx[0], j });
   });
   return out;
