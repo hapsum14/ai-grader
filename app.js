@@ -383,6 +383,7 @@ async function rotatePages(cls, idxs, deg) {
     await DB.put('img', id, await rotBlob(b, deg)); await DB.put('img', id + ':t', await rotBlob(t || b, deg));
     if (typeof Sync !== 'undefined') Sync.queueImg(id);
     const old = p.id; if (G.psel && G.psel.has(old)) { G.psel.delete(old); G.psel.add(id); }
+    (cls.masks || []).forEach(m => { if (m.pid === old) m.pid = id; if (m.except) m.except = m.except.map(x => x === old ? id : x); });
     p.id = id; if (deg % 180) [p.w, p.h] = [p.h, p.w];
     urlCache.delete(old); urlCache.delete(old + ':t'); // 옛 그림은 되돌리기를 위해 두었다가 다음에 열 때 정리(gcImgs)
   }
@@ -573,10 +574,10 @@ function vAnon() {
   const pos = {}; c.subs.forEach(x => x.pages.forEach((pi, j) => pos[pi] = { no: x.no, j, first: j === 0 }));
   const thumbs = c.pages.map((p, i) => {
     const q = pos[i];
-    const mk = q ? c.masks.filter(m => m.page === -1 || m.page === q.j).map(m => `<i class="amk" style="left:${m.x * 100}%;top:${m.y * 100}%;width:${m.w * 100}%;height:${m.h * 100}%">${noLabel(q.no)}</i>`).join('') : '';
+    const mk = q ? masksFor(c, c.subs.find(x => x.no === q.no), q.j).map(m => `<i class="amk" style="left:${m.x * 100}%;top:${m.y * 100}%;width:${m.w * 100}%;height:${m.h * 100}%">${noLabel(q.no)}</i>`).join('') : '';
     return `<div class="athumb ${p.skip ? 'skip' : ''} ${q && q.first ? 'first' : ''}">
       <div class="atop">${q ? `<b>${noLabel(q.no)}</b><span>${q.j + 1}쪽</span>` : '<span>제외</span>'}<button class="ibtn sm" data-act="anonskip" data-i="${i}" title="${p.skip ? '다시 넣기' : '이 쪽 빼기(표지·빈 쪽)'}">${p.skip ? '넣기' : '빼기'}</button></div>
-      <div class="aimg"><img data-thumb="${p.id}:t" alt="">${mk}</div></div>`;
+      <div class="aimg" ${q ? `data-act="anonmask" data-no="${q.no}" title="${q.no}번 가릴 곳 고치기"` : ''}><img data-thumb="${p.id}:t" alt="">${mk}</div></div>`;
   }).join('');
   return `${intro}<div class="card">
     <div class="row" style="gap:16px;align-items:end;flex-wrap:wrap">
@@ -590,7 +591,7 @@ function vAnon() {
       <button class="btn ${c.masks.length ? 'soft' : 'primary'}" data-act="masks" data-id="${c.id}">${ICON.img}가릴 곳 정하기 ${c.masks.length ? `(${c.masks.length}곳)` : ''}</button>
       <button class="btn ${c.masks.length ? 'primary' : ''}" data-act="anonpdf" data-id="${c.id}" ${c.masks.length ? '' : 'disabled title="먼저 가릴 곳을 정해 주세요"'}>${ICON.down}익명화 PDF 받기</button>
     </div></div>
-    <p class="small muted" style="margin:0 0 8px">검은 상자가 PDF 에서 가려질 곳이에요. 표지·빈 쪽은 <b>빼기</b>.</p>
+    <p class="small muted" style="margin:0 0 8px">검은 상자가 PDF 에서 가려질 곳이에요. 이름 자리가 다른 학생은 <b>그 쪽을 눌러</b> 그 학생만 고치세요. 표지·빈 쪽은 <b>빼기</b>.</p>
     <div class="athumbs">${thumbs}</div>`;
 }
 async function anonPdf(kid) {
@@ -603,7 +604,7 @@ async function anonPdf(kid) {
     for (const sub of subs) for (let j = 0; j < sub.pages.length; j++) {
       const blob = await getImg(cls.pages[sub.pages[j]].id);
       if (!blob) throw new Error('쪽 그림이 없습니다. PDF 를 다시 연결해 주세요.');
-      imgs.push(await anonPageJpeg(blob, cls.masks.filter(m => m.page === -1 || m.page === j), noLabel(sub.no)));
+      imgs.push(await anonPageJpeg(blob, masksFor(cls, sub, j), noLabel(sub.no)));
       toast(`익명화 PDF 만드는 중 ${imgs.length}/${total}쪽`, 60000);
     }
     const safe = x => String(x || '').replace(/[\\/:*?"<>|]+/g, '_').trim();
@@ -618,7 +619,7 @@ async function aiImages(cls, sub) {
     const p = cls.pages[sub.pages[j]];
     const blob = await getImg(p.id);
     if (!blob) throw new Error('쪽 그림이 없습니다. 반 화면에서 PDF 를 다시 연결해 주세요.');
-    const rects = (cls.masks || []).filter(m => m.page === -1 || m.page === j);
+    const rects = masksFor(cls, sub, j);
     out.push(await Parse.maskedBase64(blob, rects, undefined, noLabel(sub.no)));
   }
   return out;
@@ -1555,51 +1556,87 @@ function loadThumbs() {
   $$('img[data-thumb]').forEach(async im => { const u = await imgURL(im.dataset.thumb); if (u) im.src = u; });
 }
 
-function maskModal(kid) {
+// 가림 상자: 공통(모든 학생 같은 자리, except = 이 상자를 뺀 학생) + 학생별(pid = 그 학생 첫 쪽 id)
+const subKey = (cls, sub) => { const p = sub && cls.pages[sub.pages[0]]; return p ? p.id : ''; };
+function masksFor(cls, sub, j) {
+  const k = subKey(cls, sub);
+  return (cls.masks || []).filter(m => (m.page === -1 || m.page === j) && (m.pid ? m.pid === k : !(m.except || []).includes(k)));
+}
+function maskModal(kid, startNo) {
   const { cls } = findClass(kid);
-  let si = 0, masks = JSON.parse(JSON.stringify(cls.masks || [])), scope = 0, mz = 1;
+  let si = Math.max(0, startNo != null ? cls.subs.findIndex(x => x.no === startNo) : 0), masks = JSON.parse(JSON.stringify(cls.masks || [])), scope = 0, mz = 1;
+  let who = G.maskWho || 'all';
   const draw = async () => {
     const sub = cls.subs[si]; if (!sub) { toast('나뉜 답안이 없습니다.'); return; }
+    const k = subKey(cls, sub);
     const pi = Math.min(scope === -1 ? 0 : scope, sub.pages.length - 1);
     const p = cls.pages[sub.pages[pi]];
+    const own = new Set(masks.filter(m => m.pid || (m.except || []).length).flatMap(m => m.pid ? [m.pid] : m.except));
+    const nCommon = masks.filter(m => !m.pid).length, nOne = masks.filter(m => m.pid === k).length, nOff = masks.filter(m => !m.pid && (m.except || []).includes(k)).length;
     modal(`<h2>이름 칸 가리기</h2>
-      <p class="small muted">학번·이름 칸을 끌어서 <b>넉넉하게</b> 덮으세요. 모든 학생에게 같은 자리가 적용되고, ${cls.anon ? 'PDF 를 만들 때' : 'AI 로 보낼 때만'} 검게 칠해요. ‹ › 로 다른 번호도 확인하세요.</p>
-      <div class="row" style="margin-bottom:10px">
-        <span class="small">보기:</span><button class="btn sm" id="mprev">‹</button><b>${sub.no}번</b><button class="btn sm" id="mnext">›</button>
-        <span class="small" style="margin-left:12px">적용할 쪽:</span>
+      <p class="small muted">학번·이름 칸을 끌어서 <b>넉넉하게</b> 덮으세요. ${cls.anon ? 'PDF 를 만들 때' : 'AI 로 보낼 때만'} 검게 칠해요. 상자를 끌면 옮기고, 상자 위 단추로 지워요. 학생마다 이름 자리가 다르면 <b>이 학생만</b>으로 그리세요.</p>
+      <div class="row mrow">
+        <span class="small">학생</span><button class="btn sm" id="mprev" title="이전 학생 (←)">‹</button>
+        <select class="in" id="mno" style="width:auto">${cls.subs.map((x, i) => `<option value="${i}" ${i === si ? 'selected' : ''}>${x.no}번${own.has(subKey(cls, x)) ? ' ★' : ''}</option>`).join('')}</select>
+        <button class="btn sm" id="mnext" title="다음 학생 (→)">›</button>
+        <span class="small" style="margin-left:8px">쪽</span>
         <select class="in" id="mscope" style="width:auto">${sub.pages.map((_, j) => `<option value="${j}" ${scope === j ? 'selected' : ''}>각 학생 ${j + 1}쪽</option>`).join('')}<option value="-1" ${scope === -1 ? 'selected' : ''}>모든 쪽</option></select>
-        <button class="btn sm danger" id="mclear">이 쪽 상자 모두 지우기</button>
+        <span class="mwho" title="새로 그리는 상자를 어디에 적용할까요">새 상자 <button class="${who === 'all' ? 'on' : ''}" data-w="all">모든 학생 같은 자리</button><button class="${who === 'one' ? 'on' : ''}" data-w="one">${sub.no}번만</button></span>
       </div>
-      <div class="mzbar"><span class="small faint">상자에는 이름 대신 <b>${noLabel(sub.no)}</b> 처럼 번호가 들어가요</span><span class="sp"></span>
+      <div class="mzbar"><span class="small faint">공통 ${nCommon}곳${nOne ? ` · <b class="mone-t">${sub.no}번만 ${nOne}곳</b>` : ''}${nOff ? ` · ${sub.no}번에서 뺀 공통 ${nOff}곳` : ''} · ★ = 따로 고친 학생</span><span class="sp"></span>
+        <button class="btn sm ghost danger" id="mclear" title="이 쪽의 공통 상자와 이 학생 상자를 모두 지워요">이 쪽 모두 지우기</button>
         <span class="kzoom"><button class="ibtn" id="mzo" title="작게">−</button><button class="btn sm ghost" id="mzf" title="폭에 맞추기">${Math.round(mz * 100)}%</button><button class="ibtn" id="mzi" title="크게">+</button></span></div>
       <div class="maskbox" id="mbx"><div class="maskwrap" id="mw"><img id="mimg" alt="" draggable="false"></div></div>
       <div class="foot"><button class="btn" data-act="close">취소</button><button class="btn primary" id="msave">저장</button></div>`, true);
     $('#mbox').classList.add('maskm');
     $('#mimg').src = await imgURL(p.id);
     const mw = $('#mw');
+    const inScope = m => m.page === scope || m.page === -1 || scope === -1;
     const paint = () => {
       $$('.mk', mw).forEach(e => e.remove());
-      masks.filter(m => m.page === scope || m.page === -1 || (scope === -1)).forEach(m => {
-        const d = document.createElement('div'); d.className = 'mk'; d.textContent = noLabel(sub.no);
+      masks.forEach((m, i) => {
+        if (!inScope(m) || (m.pid && m.pid !== k)) return;
+        const off = !m.pid && (m.except || []).includes(k);
+        const d = document.createElement('div'); d.className = 'mk' + (m.pid ? ' one' : '') + (off ? ' off' : ''); d.dataset.i = i;
+        d.innerHTML = `<span>${off ? '이 학생은 안 가림' : noLabel(sub.no)}</span><em>${off ? `<button data-mk="on" title="이 학생도 다시 가리기">다시 가리기</button>`
+          : m.pid ? `<button data-mk="del" title="${sub.no}번 상자 지우기">✕</button>`
+          : `<button data-mk="off" title="${sub.no}번에서만 이 상자 빼기">${sub.no}번만 빼기</button><button data-mk="del" title="모든 학생에서 지우기">✕</button>`}</em>`;
         Object.assign(d.style, { left: m.x * 100 + '%', top: m.y * 100 + '%', width: m.w * 100 + '%', height: m.h * 100 + '%' });
         mw.appendChild(d);
       });
     };
     paint();
-    let st = null, tmp = null;
+    let st = null, tmp = null, mv = null;
     const rel = e => { const r = mw.getBoundingClientRect(); return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) }; };
-    mw.onpointerdown = e => { e.preventDefault(); mw.setPointerCapture(e.pointerId); st = rel(e); tmp = document.createElement('div'); tmp.className = 'mk drawing'; mw.appendChild(tmp); };
-    mw.onpointermove = e => { if (!st) return; const q = rel(e); Object.assign(tmp.style, { left: Math.min(st.x, q.x) * 100 + '%', top: Math.min(st.y, q.y) * 100 + '%', width: Math.abs(q.x - st.x) * 100 + '%', height: Math.abs(q.y - st.y) * 100 + '%' }); };
+    mw.onpointerdown = e => {
+      e.preventDefault();
+      const btn = e.target.closest('[data-mk]'), box = e.target.closest('.mk');
+      if (btn) {
+        const m = masks[Number(box.dataset.i)], a = btn.dataset.mk;
+        if (a === 'del') { if (!m.pid && !confirm('이 상자를 모든 학생에서 지울까요?\n(이 학생만 빼려면 \'' + sub.no + '번만 빼기\')')) return; masks.splice(Number(box.dataset.i), 1); }
+        else if (a === 'off') m.except = [...new Set([...(m.except || []), k])];
+        else if (a === 'on') m.except = (m.except || []).filter(x => x !== k);
+        draw(); return;
+      }
+      mw.setPointerCapture(e.pointerId);
+      if (box && !box.classList.contains('off')) { const m = masks[Number(box.dataset.i)]; mv = { m, el: box, at: rel(e), x: m.x, y: m.y, moved: false }; return; }
+      st = rel(e); tmp = document.createElement('div'); tmp.className = 'mk drawing' + (who === 'one' ? ' one' : ''); mw.appendChild(tmp);
+    };
+    mw.onpointermove = e => {
+      const q = rel(e);
+      if (mv) { mv.moved = true; mv.m.x = Math.min(1 - mv.m.w, Math.max(0, mv.x + q.x - mv.at.x)); mv.m.y = Math.min(1 - mv.m.h, Math.max(0, mv.y + q.y - mv.at.y)); Object.assign(mv.el.style, { left: mv.m.x * 100 + '%', top: mv.m.y * 100 + '%' }); return; }
+      if (!st) return; Object.assign(tmp.style, { left: Math.min(st.x, q.x) * 100 + '%', top: Math.min(st.y, q.y) * 100 + '%', width: Math.abs(q.x - st.x) * 100 + '%', height: Math.abs(q.y - st.y) * 100 + '%' });
+    };
     mw.onpointerup = e => {
+      if (mv) { const m = mv.m; mv = null; if (!m.pid && nCommon) toast('공통 상자는 모든 학생에서 함께 옮겨져요. 한 학생만 고치려면 그 학생에서 빼고 이 학생만으로 다시 그리세요.', 3500); paint(); return; }
       if (!st) return; const q = rel(e);
       const m = { x: Math.min(st.x, q.x), y: Math.min(st.y, q.y), w: Math.abs(q.x - st.x), h: Math.abs(q.y - st.y), page: scope };
+      if (who === 'one') m.pid = k;
       st = null; tmp.remove();
-      if (m.w > 0.01 && m.h > 0.005) masks.push(m);
+      if (m.w > 0.01 && m.h > 0.005) { masks.push(m); if (who === 'one') { draw(); return; } }
       paint();
     };
-    // 크게 보기(상자 그리기는 그대로, 넘기기는 휠·스크롤 막대)
     const bx = $('#mbx'), mim = $('#mimg');
-    // 100% = 한 쪽이 상자 안에 다 보이는 크기
     const fitW = () => { const r = bx.getBoundingClientRect(); const ar = (mim.naturalWidth || 1) / (mim.naturalHeight || 1); return Math.max(100, Math.min(r.width - 4, (r.height - 4) * ar)); };
     const applyFit = () => { mw.style.width = Math.round(fitW() * mz) + 'px'; };
     if (mim.complete && mim.naturalWidth) applyFit(); else mim.onload = applyFit;
@@ -1614,8 +1651,17 @@ function maskModal(kid) {
     bx.addEventListener('wheel', e => { if (!e.ctrlKey) return; e.preventDefault(); setZ(mz * (e.deltaY < 0 ? 1.15 : 1 / 1.15), e.clientX, e.clientY); }, { passive: false });
     $('#mprev').onclick = () => { si = Math.max(0, si - 1); draw(); };
     $('#mnext').onclick = () => { si = Math.min(cls.subs.length - 1, si + 1); draw(); };
+    $('#mno').onchange = e => { si = Number(e.target.value); draw(); };
+    $$('.mwho button').forEach(b => b.onclick = () => { who = G.maskWho = b.dataset.w; $$('.mwho button').forEach(x => x.classList.toggle('on', x === b)); });
     $('#mscope').onchange = e => { scope = Number(e.target.value); draw(); };
-    $('#mclear').onclick = () => { masks = masks.filter(m => m.page !== scope); paint(); };
+    $('#mclear').onclick = () => { masks = masks.filter(m => !(m.page === scope && (!m.pid || m.pid === k))); draw(); };
+    const key = e => {
+      if (!document.body.contains(mw)) { document.removeEventListener('keydown', key); return; }
+      if (/INPUT|SELECT|TEXTAREA/.test((e.target || {}).tagName || '')) return;
+      if (e.key === 'ArrowLeft' && si > 0) { e.preventDefault(); document.removeEventListener('keydown', key); si--; draw(); }
+      else if (e.key === 'ArrowRight' && si < cls.subs.length - 1) { e.preventDefault(); document.removeEventListener('keydown', key); si++; draw(); }
+    };
+    document.addEventListener('keydown', key);
     $('#msave').onclick = () => {
       cls.masks = masks; save(); closeModal(); rerender(); toast('가림 영역을 저장했습니다.');
       const { task } = findClass(cls.id);
@@ -1956,7 +2002,7 @@ function vGrade(kid, no) {
       if (wrap) { wrap.onmousemove = e => { const r = wrap.getBoundingClientRect(); G.mouse = { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height }; }; wrap.onmouseleave = () => { G.mouse = null; }; }
       if (G.showMask) {
         const wrap = $('#vwrap');
-        (cls.masks || []).filter(m => m.page === -1 || m.page === G.page).forEach(m => {
+        masksFor(cls, sub, G.page).forEach(m => {
           const d = document.createElement('div');
           d.className = 'mkview'; d.textContent = noLabel(no);
           Object.assign(d.style, { position: 'absolute', background: '#000', left: m.x * 100 + '%', top: m.y * 100 + '%', width: m.w * 100 + '%', height: m.h * 100 + '%', transform: `rotate(${G.rot}deg)` });
@@ -2149,7 +2195,7 @@ async function makeKeyFor(task, cls, onPhase) {
     onPhase && onPhase('시험지 형 확인 중…(몇 초)');
     const p = cls.pages[cls.subs[0].pages[0]]; const b = p && await getImg(p.id);
     if (b) {
-      const rects = (cls.masks || []).filter(m => m.page === -1 || m.page === 0);
+      const rects = masksFor(cls, cls.subs[0], 0);
       const f = normForm((await AI.detectForm(await Parse.maskedBase64(b, rects, 900))).form);
       if (task.keys[f]) { cls.form = f; cls.formChecked = true; save(); return task.keys[f]; }
       if (f) cls.form = f;
@@ -3676,6 +3722,7 @@ const ACT = {
   },
   masks(el) { maskModal(el.dataset.id); },
   anonpdf(el) { anonPdf(el.dataset.id); },
+  anonmask(el) { if (ANON.cls) maskModal(ANON.cls.id, Number(el.dataset.no)); },
   tool(el) { try { sessionStorage.setItem('aigrader-tool', el.dataset.v); } catch (e) {} if (el.dataset.v === 'anon') { location.hash = '#/anon'; return; }
     let last = ''; try { last = localStorage.getItem('aigrader-route') || ''; } catch (e) {}
     location.hash = last && !/^#\/(start|anon)/.test(last) && routeAlive(last) ? last : '#/'; },

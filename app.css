@@ -1000,3 +1000,23 @@ main#view:has(.ttot)+#appfoot{max-width:calc(1860px - 64px)}
 /* 이름 칸 가리기 창: 저장 단추가 늘 보이게 */
 #modal .box.maskm{height:92vh;max-height:92vh;display:flex;flex-direction:column;overflow:hidden}
 #modal .box.maskm .maskbox{flex:1;height:auto;min-height:0}
+/* 가리기 창: 공통 상자 / 학생별 상자 */
+.mrow{margin-bottom:10px;gap:6px;flex-wrap:wrap}
+.mwho{display:inline-flex;align-items:center;gap:0;margin-left:auto;font-size:12px;color:var(--muted)}
+.mwho button{font:inherit;font-size:12px;padding:5px 10px;border:1px solid var(--line2);background:var(--card);color:var(--ink,inherit);cursor:pointer;margin-left:-1px}
+.mwho button:first-of-type{border-radius:8px 0 0 8px;margin-left:6px}
+.mwho button:last-of-type{border-radius:0 8px 8px 0}
+.mwho button.on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);position:relative}
+.maskwrap .mk{cursor:move}
+.maskwrap .mk.one{border-color:#2F7CF6;background:rgba(10,30,70,.85)}
+.maskwrap .mk.drawing.one{background:rgba(47,124,246,.3)}
+.maskwrap .mk.off{background:transparent;border:2px dashed var(--bad);color:var(--bad);cursor:default}
+.mone-t{color:#2F7CF6}
+.maskwrap .mk em{position:absolute;top:50%;right:3px;transform:translateY(-50%);display:none;gap:3px;font-style:normal}
+.maskwrap .mk:hover em,.maskwrap .mk.off em{display:flex}
+.maskwrap .mk.off em{position:static;margin-left:6px}
+.maskwrap .mk em button{font:600 11px/1 inherit;font-family:inherit;padding:4px 7px;border-radius:6px;border:1px solid var(--line2);background:var(--card);color:var(--ink,#222);cursor:pointer;white-space:nowrap}
+.maskwrap .mk em button[data-mk="del"]{color:var(--bad)}
+.maskwrap .mk.off{display:flex;align-items:center;justify-content:center}
+.aimg[data-act]{cursor:pointer}
+.aimg[data-act]:hover{outline:2px solid var(--accent);outline-offset:1px}
