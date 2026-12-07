@@ -168,12 +168,13 @@ let S = { courses: [] };
 // 되돌리기: 지우기·옮기기·나누기·합치기 같은 일 전에 자료를 찍어 둔다(그림은 따로 두므로 바로 지우지 않음)
 const UNDO = { stack: [], redo: [] };
 const snapJSON = () => JSON.stringify(S, (k, v) => (k[0] === '_' ? undefined : v));
-function snap(label) { UNDO.stack.push({ label, s: snapJSON() }); if (UNDO.stack.length > 30) UNDO.stack.shift(); UNDO.redo = []; renderUndo(); }
+const anonJSON = () => (typeof ANON !== 'undefined' && ANON.cls ? JSON.stringify(ANON.cls) : null);
+function snap(label) { UNDO.stack.push({ label, s: snapJSON(), a: anonJSON() }); if (UNDO.stack.length > 30) UNDO.stack.shift(); UNDO.redo = []; renderUndo(); }
 function undoMove(from, to, verb) {
   if (typeof BUSY !== 'undefined' && BUSY > 0) { toast('AI 작업이 도는 중이라 지금은 되돌릴 수 없어요. 끝난 뒤 해 주세요.', 3500); return; }
   const x = from.pop(); if (!x) { toast(verb === '되돌렸' ? '되돌릴 것이 없어요.' : '다시 할 것이 없어요.'); return; }
-  to.push({ label: x.label, s: snapJSON() });
-  S = JSON.parse(x.s); if (G.psel) G.psel.clear(); save(true); rerender(); renderUndo();
+  to.push({ label: x.label, s: snapJSON(), a: anonJSON() });
+  S = JSON.parse(x.s); if (x.a && ANON.cls && JSON.parse(x.a).id === ANON.cls.id) { anonSet(JSON.parse(x.a)); anonStore(); } if (G.psel) G.psel.clear(); save(true); rerender(); renderUndo();
   toast(`${verb}어요: ${x.label}`, 2500);
 }
 function renderUndo() {
@@ -184,6 +185,7 @@ function renderUndo() {
 }
 let saveTimer = null;
 function save(now) {
+  if (typeof ANON !== 'undefined' && ANON.cls) anonStore();
   clearTimeout(saveTimer);
   const el = document.getElementById('saved'); if (el) el.textContent = '저장 중…';
   const run = () => DB.put('kv', 'state', JSON.parse(JSON.stringify(S, (k, v) => (k[0] === '_' ? undefined : v))))
@@ -381,7 +383,7 @@ async function rotatePages(cls, idxs, deg) {
     if (!b) continue;
     const id = cls.id + ':' + uid();
     await DB.put('img', id, await rotBlob(b, deg)); await DB.put('img', id + ':t', await rotBlob(t || b, deg));
-    if (typeof Sync !== 'undefined') Sync.queueImg(id);
+    if (typeof Sync !== 'undefined' && !cls.anon) Sync.queueImg(id);
     const old = p.id; if (G.psel && G.psel.has(old)) { G.psel.delete(old); G.psel.add(id); }
     (cls.masks || []).forEach(m => { if (m.pid === old) m.pid = id; if (m.except) m.except = m.except.map(x => x === old ? id : x); });
     p.id = id; if (deg % 180) [p.w, p.h] = [p.h, p.w];
@@ -517,36 +519,38 @@ function vStart() {
     </div>
     <p class="small faint" style="margin-top:14px">고른 도구는 왼쪽 아래 <b>도구 고르기</b>에서 언제든 바꿀 수 있어요.</p></div>`;
 }
-// 익명화 도구의 자료는 저장하지 않는다(과목 목록·구글 드라이브에 들어가지 않음). 그림만 이 브라우저에 잠시 둔다
-const ANON = { course: { name: '' }, task: null, cls: null, start: 1, skipNos: [] };
-async function anonClean(all) {
-  const keep = !all && ANON.cls ? ANON.cls.id : null;
-  if (all) { ANON.cls = null; ANON.course.name = ''; }
-  try { for (const k of await DB.keys('img')) { const id = String(k); if (id.startsWith('anon') && (!keep || !id.startsWith(keep + ':'))) { await DB.del('img', k); urlCache.delete(id); } } } catch (e) {}
+// 익명화 도구: 과목 목록·구글 드라이브에 들어가지 않는 임시 반. 답안 나누기 화면(vPages)을 그대로 쓰고(#/k/anon…/pages),
+// 쪽 나누기·번호·가림 상자는 이 브라우저(localStorage)에만 남긴다. 그림은 IndexedDB 에 두고 '다른 파일로' 할 때 지운다.
+const ANON_K = 'aigrader-anon';
+const ANON = { course: { id: 'anon-course', name: '', tasks: [] }, task: { id: 'anon-task', name: '', classes: [], criteria: [], specials: [] }, cls: null };
+function anonSet(cls, name) {
+  ANON.cls = cls; ANON.task.name = name || ANON.task.name; ANON.task.classes = cls ? [cls] : []; ANON.course.tasks = cls ? [ANON.task] : [];
 }
-function anonSplit() {
-  const c = ANON.cls; if (!c) return;
-  const per = Math.max(1, Number(c.perStudent) || 1), live = c.pages.map((p, i) => i).filter(i => !c.pages[i].skip);
-  const subs = []; let no = Math.max(1, Number(ANON.start) || 1) - 1;
-  for (let k = 0; k < live.length; k += per) { do no++; while (ANON.skipNos.includes(no)); subs.push({ id: uid(), no, pages: live.slice(k, k + per), pids: live.slice(k, k + per).map(i => c.pages[i].id) }); }
-  c.subs = subs; c.starts = subs.map(x => x.pages[0]);
+function anonStore() {
+  try { if (ANON.cls) localStorage.setItem(ANON_K, JSON.stringify({ name: ANON.task.name, cls: ANON.cls }, (k, v) => (k[0] === '_' ? undefined : v))); else localStorage.removeItem(ANON_K); } catch (e) {}
+}
+function anonLoad() { try { const o = JSON.parse(localStorage.getItem(ANON_K) || 'null'); if (o && o.cls && o.cls.anon) anonSet(o.cls, o.name); } catch (e) {} }
+async function anonClean(all) {
+  if (all) { anonSet(null, ''); anonStore(); }
+  const keep = ANON.cls ? ANON.cls.id : null;
+  try { for (const k of await DB.keys('img')) { const id = String(k); if (id.startsWith('anon') && (!keep || !id.startsWith(keep + ':'))) { await DB.del('img', k); urlCache.delete(id); } } } catch (e) {}
 }
 function anonPick(files) {
   const go = async fs => {
     fs = [...fs].filter(f => /\.pdf$/i.test(f.name) || /^image\//.test(f.type)); if (!fs.length) { toast('PDF 나 그림 파일을 골라 주세요.'); return; }
+    const per = Math.max(1, Number(($('#aper') || {}).value) || 1), size0 = Number(($('#asize') || {}).value) || 0;
     await anonClean(true);
-    const cls = { id: 'anon' + uid(), name: '', anon: true, size: 0, perStudent: ANON.per || 1, pages: [], starts: [], subs: [], masks: ANON.keepMasks ? ANON.keepMasks : [], students: {} };
+    const cls = { id: 'anon' + uid(), name: '', anon: true, size: 1, perStudent: per, pages: [], starts: [], subs: [], masks: [], students: {}, createdAt: Date.now() };
     modal(`<h2>답안 읽는 중</h2><p id="fmsg" class="small"></p><div class="prog"><i id="fbar"></i></div><p class="small faint">파일은 이 브라우저 안에서만 읽어요. 어디에도 올라가지 않아요.</p>`);
     $('#modal').dataset.lock = '1';
     try {
-      for (const f of fs) await Parse.filePages(f, async pg => {
-        const id = cls.id + ':' + uid(); await DB.put('img', id, pg.blob); await DB.put('img', id + ':t', pg.thumb);
-        cls.pages.push({ id, w: pg.w, h: pg.h, skip: false });
-      }, (i, n) => { const m = $('#fmsg'), b = $('#fbar'); if (m) m.textContent = `${f.name} — ${i}/${n}쪽`; if (b) b.style.width = (i / n * 100) + '%'; });
-      ANON.cls = cls; ANON.course.name = fs[0].name.replace(/\.[^.]+$/, '') + (fs.length > 1 ? ` 외 ${fs.length - 1}개` : '');
-      anonSplit();
-    } catch (e) { toast('읽지 못했어요: ' + e.message, 4000); }
-    delete $('#modal').dataset.lock; closeModal(); rerender();
+      await addPages(cls, fs, (m, f) => { const a = $('#fmsg'), b = $('#fbar'); if (a) a.textContent = m; if (b) b.style.width = (f * 100) + '%'; });
+      cls.size = size0 || Math.max(1, Math.ceil(cls.pages.length / per));
+      splitEvery(cls, per);
+      anonSet(cls, fs[0].name.replace(/\.[^.]+$/, '') + (fs.length > 1 ? ` 외 ${fs.length - 1}개` : '')); anonStore();
+      delete $('#modal').dataset.lock; closeModal();
+      location.hash = `#/k/${cls.id}/pages`;
+    } catch (e) { delete $('#modal').dataset.lock; closeModal(); toast('읽지 못했어요: ' + e.message, 4000); }
   };
   if (files) { go(files); return; }
   const inp = document.createElement('input'); inp.type = 'file'; inp.multiple = true; inp.accept = '.pdf,image/*';
@@ -554,45 +558,15 @@ function anonPick(files) {
 }
 function vAnon() {
   scope([['답안 익명화']]);
-  const c = ANON.cls;
-  const intro = `<div class="phead"><div class="pt"><h1>답안 익명화</h1></div></div>
-    <p class="muted" style="margin:-6px 0 14px">스캔한 답안의 이름·학번 칸을 검게 가리고 그 자리에 번호(No.01)만 적은 PDF 를 만들어요. 파일은 이 브라우저 안에서만 처리되고 저장·업로드되지 않아요.</p>`;
-  if (!c) {
-    after = () => { const z = $('#anondrop'); if (!z) return; z.onclick = () => anonPick(); z.ondragover = e => { e.preventDefault(); z.classList.add('over'); }; z.ondragleave = () => z.classList.remove('over'); z.ondrop = e => { e.preventDefault(); z.classList.remove('over'); if (e.dataTransfer.files.length) anonPick(e.dataTransfer.files); }; };
-    return `${intro}<div class="hero" id="anondrop"><div class="hero-ic">${ic('up')}</div><h1>답안 PDF 를 올려 주세요</h1><p>번호 순서대로 스캔한 PDF(여러 개도 됨)나 사진을 끌어 놓거나 눌러서 고르세요</p>
+  after = () => { const z = $('#anondrop'); if (!z) return; z.onclick = e => { if (e.target.closest('input,label')) return; anonPick(); }; z.ondragover = e => { e.preventDefault(); z.classList.add('over'); }; z.ondragleave = () => z.classList.remove('over'); z.ondrop = e => { e.preventDefault(); z.classList.remove('over'); if (e.dataTransfer.files.length) anonPick(e.dataTransfer.files); }; };
+  return `<div class="phead"><div class="pt"><h1>답안 익명화</h1></div></div>
+    <p class="muted" style="margin:-6px 0 14px">스캔한 답안의 이름·학번 칸을 검게 가리고 그 자리에 번호(No.01)만 적은 PDF 를 만들어요. 채점의 <b>답안 나누기</b>와 같은 화면에서 쪽을 옮기고 번호를 고칠 수 있어요. 파일은 이 브라우저 안에서만 처리돼요.</p>
+    <div class="hero" id="anondrop"><div class="hero-ic">${ic('up')}</div><h1>답안 PDF 를 올려 주세요</h1><p>번호 순서대로 스캔한 PDF(여러 개도 됨)나 사진을 끌어 놓거나 눌러서 고르세요</p>
+      <div class="row center" style="gap:14px;margin-bottom:14px">
+        <label class="small">학생 수 <input class="in num" type="number" min="1" id="asize" placeholder="자동"></label>
+        <label class="small">학생당 쪽 수 <input class="in num" type="number" min="1" id="aper" value="1"></label></div>
       <div class="row center"><button class="btn primary lg">파일 고르기</button></div></div>
-      <div class="steps three">${[['up', '파일 올리기', '번호 순서대로 스캔한 PDF'], ['eye', '가릴 곳 정하기', '한 번 그리면 모든 학생에게'], ['down', 'PDF 받기', '이름 칸 → No.01']].map((x, i) => `<div class="step"><span class="n">${i + 1}</span>${ic(x[0])}<b>${x[1]}</b><span>${x[2]}</span></div>`).join('')}</div>`;
-  }
-  after = () => {
-    const per = $('#aper'), st = $('#astart'), sk = $('#askip');
-    const upd = () => { c.perStudent = Math.max(1, Number(per.value) || 1); ANON.per = c.perStudent; ANON.start = Math.max(1, Number(st.value) || 1); ANON.skipNos = (sk.value.match(/\d+/g) || []).map(Number); anonSplit(); rerender(); };
-    [per, st].forEach(x => x.onchange = upd); sk.onchange = upd;
-    $$('img[data-thumb]').forEach(async im => { const u = await imgURL(im.dataset.thumb); if (u) im.src = u; });
-  };
-  const live = c.pages.filter(p => !p.skip).length, last = c.subs[c.subs.length - 1];
-  const rem = live % Math.max(1, c.perStudent);
-  const pos = {}; c.subs.forEach(x => x.pages.forEach((pi, j) => pos[pi] = { no: x.no, j, first: j === 0 }));
-  const thumbs = c.pages.map((p, i) => {
-    const q = pos[i];
-    const mk = q ? masksFor(c, c.subs.find(x => x.no === q.no), q.j).map(m => `<i class="amk" style="left:${m.x * 100}%;top:${m.y * 100}%;width:${m.w * 100}%;height:${m.h * 100}%">${noLabel(q.no)}</i>`).join('') : '';
-    return `<div class="athumb ${p.skip ? 'skip' : ''} ${q && q.first ? 'first' : ''}">
-      <div class="atop">${q ? `<b>${noLabel(q.no)}</b><span>${q.j + 1}쪽</span>` : '<span>제외</span>'}<button class="ibtn sm" data-act="anonskip" data-i="${i}" title="${p.skip ? '다시 넣기' : '이 쪽 빼기(표지·빈 쪽)'}">${p.skip ? '넣기' : '빼기'}</button></div>
-      <div class="aimg" ${q ? `data-act="anonmask" data-no="${q.no}" title="${q.no}번 가릴 곳 고치기"` : ''}><img data-thumb="${p.id}:t" alt="">${mk}</div></div>`;
-  }).join('');
-  return `${intro}<div class="card">
-    <div class="row" style="gap:16px;align-items:end;flex-wrap:wrap">
-      <div><label class="f">파일</label><div><b>${esc(ANON.course.name)}</b> <span class="muted small">${c.pages.length}쪽</span></div></div>
-      <div><label class="f">학생당 쪽 수</label><input class="in num" type="number" min="1" id="aper" value="${c.perStudent}"></div>
-      <div><label class="f">첫 번호</label><input class="in num" type="number" min="1" id="astart" value="${ANON.start}"></div>
-      <div><label class="f">건너뛸 번호 <span class="faint">(결번·미응시)</span></label><input class="in" id="askip" placeholder="예: 15, 22" value="${esc(ANON.skipNos.join(', '))}" style="width:150px"></div>
-      <span class="sp"></span><button class="btn ghost" data-act="anonreset">${ic('trash')}다른 파일로</button></div>
-    <p class="small muted" style="margin:10px 0 0">답안 <b>${c.subs.length}개</b>${last ? ` · ${noLabel(c.subs[0].no)} ~ ${noLabel(last.no)}` : ''}${rem ? ` · <span style="color:var(--warn,#c2410c)">마지막 답안은 ${rem}쪽뿐이에요. 학생당 쪽 수나 뺄 쪽을 확인하세요.</span>` : ''}</p>
-    <div class="row" style="gap:8px;margin-top:14px;flex-wrap:wrap">
-      <button class="btn ${c.masks.length ? 'soft' : 'primary'}" data-act="masks" data-id="${c.id}">${ICON.img}가릴 곳 정하기 ${c.masks.length ? `(${c.masks.length}곳)` : ''}</button>
-      <button class="btn ${c.masks.length ? 'primary' : ''}" data-act="anonpdf" data-id="${c.id}" ${c.masks.length ? '' : 'disabled title="먼저 가릴 곳을 정해 주세요"'}>${ICON.down}익명화 PDF 받기</button>
-    </div></div>
-    <p class="small muted" style="margin:0 0 8px">검은 상자가 PDF 에서 가려질 곳이에요. 이름 자리가 다른 학생은 <b>그 쪽을 눌러</b> 그 학생만 고치세요. 표지·빈 쪽은 <b>빼기</b>.</p>
-    <div class="athumbs">${thumbs}</div>`;
+    <div class="steps three">${[['up', '파일 올리기', '번호 순서대로 스캔한 PDF'], ['users', '답안 나누기', '쪽 옮기기·번호·건너뛸 번호'], ['down', '가리고 PDF 받기', '이름 칸 → No.01']].map((x, i) => `<div class="step"><span class="n">${i + 1}</span>${ic(x[0])}<b>${x[1]}</b><span>${x[2]}</span></div>`).join('')}</div>`;
 }
 async function anonPdf(kid) {
   const { course, task, cls } = findClass(kid); if (!cls) return;
@@ -889,7 +863,7 @@ function renderSide() {
       <button class="sgh" data-act="sg" data-k="course"><span class="bx">${ic('book')}</span><span class="nm">과목·반</span><em>${esc(ctx.course ? ctx.course.name : '')}</em>${ic('chev', 'ic chev')}</button>
       <div class="sgb">${tree || '<div class="sidecap">아직 과목이 없어요</div>'}</div></div>
     <div class="sfoot">
-      <a class="subj ${routeParts()[0] === 'anon' ? 'on' : ''}" href="#/anon">${ic('shield')}<span class="nm">답안 익명화</span></a>
+      <a class="subj ${routeParts()[0] === 'anon' || (ctx.cls && ctx.cls.anon) ? 'on' : ''}" href="#/anon">${ic('shield')}<span class="nm">답안 익명화</span></a>
       <a class="subj ${routeParts()[0] === 'start' ? 'on' : ''}" href="#/start">${ic('more')}<span class="nm">도구 고르기</span></a>
       <button class="subj" data-act="settings">${ic('gear')}<span class="nm">설정</span></button>
       <button class="subj" data-act="help">${ic('help')}<span class="nm">도움말</span></button>
@@ -929,7 +903,7 @@ function route(opt = {}) {
     else if (p[0] === 'g') html = vGrade(p[1], Number(p[2]));
     else if (p[0] === 's') html = vSeteuk(p[1], p[2]);
     else if (p[0] === 'start') html = vStart();
-    else if (p[0] === 'anon') html = vAnon();
+    else if (p[0] === 'anon') { if (ANON.cls) { history.replaceState(null, '', `#/k/${ANON.cls.id}/pages`); return route(opt); } html = vAnon(); }
     else html = vHome();
   } catch (e) { console.error(e); html = `<div class="card empty">화면을 그리지 못했습니다: ${esc(e.message)}<br><a href="#/">처음으로</a></div>`; }
   view.innerHTML = html;
@@ -1367,7 +1341,7 @@ async function addPagesInner(cls, files, onMsg, reuseIds) {
       const id = reuseIds ? reuseIds[k] : cls.id + ':' + uid();
       if (!id) { k++; return; }
       await DB.put('img', id, pg.blob); await DB.put('img', id + ':t', pg.thumb);
-      if (typeof Sync !== 'undefined') Sync.queueImg(id);
+      if (typeof Sync !== 'undefined' && !cls.anon) Sync.queueImg(id);
       urlCache.delete(id); urlCache.delete(id + ':t');
       if (!reuseIds) cls.pages.push({ id, w: pg.w, h: pg.h, skip: false });
       k++;
@@ -1385,7 +1359,9 @@ function dropzone(zone, input, cb) {
 
 function vPages(kid) {
   const { course, task, cls } = findClass(kid); if (!cls) return '<div class="card empty">반을 찾을 수 없습니다.</div>';
-  crumb([[course.name, '#/c/' + course.id], [task.name], [cls.name, '#/k/' + cls.id], ['답안 나누기']]);
+  const A = !!cls.anon;
+  if (A) crumb([['답안 익명화', '#/anon'], [task.name]]); else crumb([[course.name, '#/c/' + course.id], [task.name], [cls.name, '#/k/' + cls.id], ['답안 나누기']]);
+  if (A) cls.size = Math.max(1, ...cls.subs.map(x => x.no)); // 익명화: 학생 수는 마지막 번호에 맞춘다(건너뛴 번호·바꾼 번호 때문에 넘치지 않게)
   const startNo = {}; cls.subs.forEach(s => startNo[s.pages[0]] = s);
   const nos = Array.from({ length: cls.size }, (_, i) => i + 1);
   const gone = nos.filter(n => isGone(cls, n));
@@ -1432,9 +1408,9 @@ function vPages(kid) {
   const imgMissing = cls.pages.length && !cls._imgChecked;
   if (imgMissing) { cls._imgChecked = true; getImg(cls.pages[0].id + ':t').then(b => { if (!b) { cls._noimg = true; rerender(); } }); }
   return `
-  <div class="row between" style="margin-bottom:14px"><div><div class="title">${esc(cls.name)} · 답안 나누기</div>
-    <div class="sub">${esc(task.name)} · 전체 ${cls.pages.length}쪽 → 답안 ${cls.subs.length}개 / 학생 ${cls.size}명</div></div>
-    <a class="btn primary" href="#/k/${cls.id}">채점하러 가기 →</a></div>
+  <div class="row between" style="margin-bottom:14px"><div><div class="title">${A ? `${ic('shield')}답안 익명화 · ${esc(task.name)}` : `${esc(cls.name)} · 답안 나누기`}</div>
+    <div class="sub">${A ? '' : `${esc(task.name)} · `}전체 ${cls.pages.length}쪽 → 답안 ${cls.subs.length}개 / 학생 ${cls.size}명</div></div>
+    ${A ? `<button class="btn primary" data-act="anonpdf" data-id="${cls.id}">${ICON.down}익명화 PDF 받기</button>` : `<a class="btn primary" href="#/k/${cls.id}">채점하러 가기 →</a>`}</div>
   ${cls._noimg ? `<div class="card note">이 브라우저에 답안 그림이 없어요. 같은 PDF 를 다시 연결하세요. <button class="btn sm" data-act="relink" data-id="${cls.id}">PDF 다시 연결</button></div>` : ''}
   <div class="card">
     <div class="row" style="gap:16px;align-items:end">
@@ -1442,28 +1418,28 @@ function vPages(kid) {
       <div><label class="f">학생당 쪽 수</label><input class="in num" type="number" id="pper" value="${cls.perStudent}"></div>
       <button class="btn" data-act="resplit" data-id="${cls.id}">이대로 다시 나누기</button>
       <button class="btn soft" data-act="masks" data-id="${cls.id}">${ICON.img}이름 칸 가리기 ${cls.masks.length ? `(${cls.masks.length}곳)` : '(아직 없음)'}</button>
-      <button class="btn soft" data-act="anonpdf" data-id="${cls.id}" title="이름 칸을 검게 가리고 번호(No.01)만 남긴 답안을 PDF 로 받아요">${ICON.down || ''}익명화 PDF 받기</button>
+      ${A ? '' : `<button class="btn soft" data-act="anonpdf" data-id="${cls.id}" title="이름 칸을 검게 가리고 번호(No.01)만 남긴 답안을 PDF 로 받아요">${ICON.down || ''}익명화 PDF 받기</button>`}
       <span class="sp"></span>
       <details class="menu"><summary class="btn" title="파일·지우기">${ic('more')}</summary><div class="mlist">
         <div class="mcap">파일</div>
         <button data-act="morefiles" data-id="${cls.id}">${ICON.up}파일 더 올리기</button>
         <button data-act="replacefiles" data-id="${cls.id}">${ICON.up}파일 바꾸기(지금 그림 빼고 새로)</button>
         <div class="mcap">지우기</div>
-        <button data-act="pdelall" data-id="${cls.id}">${ic('trash')}그림 모두 지우기(채점 기록은 남음)</button>
-        <button class="danger" data-act="delclass" data-id="${cls.id}">${ic('trash')}반 지우기</button></div></details>
+        ${A ? `<button class="danger" data-act="anonreset">${ic('trash')}닫고 다른 파일로</button>` : `<button data-act="pdelall" data-id="${cls.id}">${ic('trash')}그림 모두 지우기(채점 기록은 남음)</button>
+        <button class="danger" data-act="delclass" data-id="${cls.id}">${ic('trash')}반 지우기</button>`}</div></details>
     </div>
     <div class="row orow"><span class="small muted">쪽 방향</span>
       <button class="btn sm" data-act="autoorient" data-id="${cls.id}" title="AI 가 자리마다 2~3쪽을 보고 방향을 맞춰요(작게 줄여 보내 이름은 읽히지 않아요)">${ic('bot')}자동으로 맞추기</button>
       <span class="small faint">전체</span><button class="btn sm" data-act="protall" data-d="270">↺ 왼쪽</button><button class="btn sm" data-act="protall" data-d="90">↻ 오른쪽</button><button class="btn sm" data-act="protall" data-d="180">180°</button>
       <span class="small faint">한 쪽만은 쪽의 ↻, 여러 쪽은 골라서 돌려요</span>
     </div>
-    <label class="f" style="margin-top:14px">미응시 번호 <span class="faint">— 그 학생은 있지만 이 수행평가를 안 봤어요. 누르면 답안 번호에서 건너뛰고 미응시 규칙대로 점수가 나가요</span></label>
+    <label class="f" style="margin-top:14px">${A ? '건너뛸 번호 <span class="faint">— 결번·미응시. 누르면 답안 번호에서 건너뛰어요</span>' : '미응시 번호 <span class="faint">— 그 학생은 있지만 이 수행평가를 안 봤어요. 누르면 답안 번호에서 건너뛰고 미응시 규칙대로 점수가 나가요</span>'}</label>
     <div class="row" style="gap:6px">${nos.map(n => gone.includes(n) ? `<button class="chip gray gone" disabled title="없는 번호">${n}</button>` : `<button class="chip ${absent.includes(n) ? 'gray on' : 'gray'}" data-act="togabsent" data-no="${n}">${n}</button>`).join('')}</div>
-    <label class="f" style="margin-top:14px">없는 번호 <span class="faint">— 전출·결번. 이 과목 ${esc(cls.name)}의 모든 수행평가에서 빠지고 점수·엑셀·나이스 파일에도 나오지 않아요</span></label>
-    <div class="row" style="gap:6px">${nos.map(n => `<button class="chip ${gone.includes(n) ? 'dark on' : 'gray'}" data-act="toggone" data-no="${n}">${n}</button>`).join('')}</div>
-    ${missing.length ? `<p class="note" style="margin-top:12px">답안 없는 번호: ${missing.join(', ')} (미제출로 처리)</p>` : ''}
+    ${A ? '' : `<label class="f" style="margin-top:14px">없는 번호 <span class="faint">— 전출·결번. 이 과목 ${esc(cls.name)}의 모든 수행평가에서 빠지고 점수·엑셀·나이스 파일에도 나오지 않아요</span></label>
+    <div class="row" style="gap:6px">${nos.map(n => `<button class="chip ${gone.includes(n) ? 'dark on' : 'gray'}" data-act="toggone" data-no="${n}">${n}</button>`).join('')}</div>`}
+    ${missing.length ? `<p class="note" style="margin-top:12px">답안 없는 번호: ${missing.join(', ')}${A ? '' : ' (미제출로 처리)'}</p>` : ''}
     ${over.length ? `<p class="note" style="margin-top:12px">답안이 학생 수보다 많아요(${over.map(s => s.no + '번').join(', ')}). 쪽 수나 빼야 할 쪽을 확인하세요.</p>` : ''}
-    ${!cls.masks.length ? `<p class="note blue" style="margin-top:12px">AI 로 보내기 전에 <b>이름 칸 가리기</b>를 해 주세요.</p>` : ''}
+    ${!cls.masks.length ? `<p class="note blue" style="margin-top:12px">${A ? 'PDF 를 받기 전에' : 'AI 로 보내기 전에'} <b>이름 칸 가리기</b>를 해 주세요.</p>` : ''}
   </div>
   <p class="small muted" style="margin:0 0 8px">쪽 수가 다른 학생은 그 학생 첫 쪽 오른쪽 위 <b>− +</b> 로 쪽 수를 바꾸세요. 뒤 학생들은 학생당 쪽 수로 저절로 다시 나뉘고 번호는 이어져요. 빈 쪽·표지는 <b>제외</b>. 쪽을 <b>끌어서</b> 옮길 수도 있어요(네모로 여러 쪽 고르기 · Ctrl+A 모두 · Delete 지우기 · Esc 풀기).</p>
   ${selBar}
@@ -1665,7 +1641,7 @@ function maskModal(kid, startNo) {
     $('#msave').onclick = () => {
       cls.masks = masks; save(); closeModal(); rerender(); toast('가림 영역을 저장했습니다.');
       const { task } = findClass(cls.id);
-      if (masks.length && task && needPrep(task, cls) && (App.settings().apiKey || '').trim() && !jobFor('key:' + cls.id)) {
+      if (masks.length && task && !cls.anon && needPrep(task, cls) && (App.settings().apiKey || '').trim() && !jobFor('key:' + cls.id)) {
         toast('가린 답안지로 정답표를 미리 만들어 둘게요(오른쪽 아래).', 3500); keyJob(task, cls);
       }
     };
@@ -3168,9 +3144,9 @@ const HELP = [
     <li><b>익명화 PDF 받기</b> — 이름 칸을 번호로 바꾼 PDF</li></ul>`],
   ['anon', '답안 익명화', `<ul>
     <li>채점 없이 <b>익명화만</b>: 왼쪽 아래 <b>답안 익명화</b></li>
-    <li>PDF 올리기 → <b>가릴 곳 정하기</b> → <b>PDF 받기</b></li>
-    <li>학생당 쪽 수 · 첫 번호 · <b>건너뛸 번호</b>(결번)</li>
-    <li>파일은 저장·업로드되지 않아요</li></ul>`],
+    <li>PDF 올리기 → <b>답안 나누기</b>와 같은 화면(쪽 끌기·번호·<b>건너뛸 번호</b>)</li>
+    <li><b>이름 칸 가리기</b> → <b>익명화 PDF 받기</b></li>
+    <li>이 브라우저에만 남고 업로드되지 않아요 · ⋯ → 닫고 다른 파일로</li></ul>`],
   ['keys', '단축키', `<div class="kgrid">
     <span><span class="kbd">←</span><span class="kbd">→</span></span><span>이전·다음 학생</span>
     <span><span class="kbd">&lt;</span><span class="kbd">&gt;</span></span><span>이전·다음 쪽(끝 쪽이면 학생 이동)</span>
@@ -3722,13 +3698,11 @@ const ACT = {
   },
   masks(el) { maskModal(el.dataset.id); },
   anonpdf(el) { anonPdf(el.dataset.id); },
-  anonmask(el) { if (ANON.cls) maskModal(ANON.cls.id, Number(el.dataset.no)); },
   tool(el) { try { sessionStorage.setItem('aigrader-tool', el.dataset.v); } catch (e) {} if (el.dataset.v === 'anon') { location.hash = '#/anon'; return; }
     let last = ''; try { last = localStorage.getItem('aigrader-route') || ''; } catch (e) {}
     location.hash = last && !/^#\/(start|anon)/.test(last) && routeAlive(last) ? last : '#/'; },
   anonpick() { anonPick(); },
-  anonreset() { if (confirm('지금 파일과 가릴 곳을 지우고 처음부터 할까요?')) { anonClean(true); rerender(); } },
-  anonskip(el) { const p = ANON.cls && ANON.cls.pages[Number(el.dataset.i)]; if (!p) return; p.skip = !p.skip; anonSplit(); rerender(); },
+  async anonreset() { if (!confirm('지금 파일과 나눈 것·가릴 곳을 지우고 다른 파일로 할까요?')) return; await anonClean(true); location.hash = '#/anon'; route(); },
   morefiles(el) { filePick(true, el.dataset.id); },
   relink(el) { filePick(false, el.dataset.id); },
   renameclass(el) { if (document.querySelector(`[data-cren="${el.dataset.id}"]`)) { startClassRename(el.dataset.id); return; } const { cls } = findClass(el.dataset.id); const n = prompt('반 이름', cls.name); if (n && n.trim()) { snap(`'${cls.name}' 반 이름 바꾸기`); cls.name = n.trim(); save(); rerender(); } },
@@ -4197,6 +4171,7 @@ function renderGsync() {
   catch (e) { toast('저장소를 열 수 없습니다(사생활 보호 창?). 이 창을 닫으면 기록이 사라집니다.', 6000); }
   // 브라우저가 공간이 부족할 때 기록을 지우지 않도록 요청(지원하는 브라우저만)
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
+  anonLoad();
   let picked = ''; try { picked = sessionStorage.getItem('aigrader-tool') || ''; } catch (e) {}
   if (!picked && (!location.hash || location.hash === '#/' || location.hash === '#')) history.replaceState(null, '', '#/start');
   else if (!location.hash || location.hash === '#/' || location.hash === '#') {
